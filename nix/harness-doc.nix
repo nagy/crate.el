@@ -5,7 +5,8 @@
 # documents the crate with `--document-private-items`, which is the
 # only way a private item reaches the document, and installs the JSON
 # as $out/harness.json.  The ERT suite reads that path through the
-# `@testHarnessJson@` placeholder that nix/default.nix substitutes.
+# `@testHarnessJson@` placeholder, which the flake substitutes into the
+# copy of `test/` that the check phase runs.
 #
 # Stable rustc emits JSON behind `-Z unstable-options'.  RUSTC_BOOTSTRAP
 # lifts the gate, so no nightly toolchain is needed.  The rustc version

@@ -15,7 +15,8 @@ and every key binding.
 - `crate-tree.el`: rustdoc JSON parser, item table, local and database builds.
 - `ol-crate.el`: the `crate:` Org link type, loaded on demand.
 - `evil-crate.el`: optional Evil key layer.
-- `nix/`: package expression, lint gate, fixture database, the three rustdoc builds (`crate-doc.nix`, `harness-doc.nix`, `tree-doc.nix`), screenshot.
+- `flake.nix`: the house Emacs flake part (`pkgs.emacsPackages.melpaBuild`) plus this repository's own pieces: the fixture database, the three rustdoc builds, the screenshot and the two rustdoc checks.
+- `nix/`: fixture database (`test-crates-db.nix`), the three rustdoc builds (`crate-doc.nix`, `harness-doc.nix`, `tree-doc.nix`), screenshot.
 - `test/`: one suite per source unit, plus `crate-test-helper.el` for shared fixtures.
 - `test/fixtures/harness/`: dependency-free crate for the parser and the `cargo-modules` parity test.
 - `docs/adr/`: accepted decisions on the rustdoc pipeline, the section tree and local crates.
@@ -23,7 +24,7 @@ and every key binding.
 
 ## Build and test
 
-- `nix flake check`: the gate. Run before done.
+- `nix flake check`: the gate: package and ERT suite, lint, the two rustdoc checks and treefmt. Run before done.
 - `emacs --batch -L . -L test -l test/crate-tree-test.el -f ert-run-tests-batch-and-exit`: one suite in the dev shell. A test that needs a Nix fixture skips.
 - `nix build .#screenshot`: regenerate the README screenshot and its branch.
 - `nix fmt`: nixfmt over the Nix files. No Elisp formatter.
@@ -107,7 +108,8 @@ block, and each such file guards the names that it borrows.
 - Keep `crate--canonical-name` as the single lookup form, and ask for both spellings when a name mixes separators.
 - Cache a nil outcome with a `:failed` sentinel. `with-memoization` evaluates its place with `or`, so a nil body recomputes.
 - A failed start or build stores its reason. Never answer a bare nil where the reader needs the fix.
-- Do not hand-edit the `;; Version:` header or the `@testCratesDb@` and `@testHarnessJson@` placeholders. `nix/default.nix` writes them in `postPatch`.
+- Do not hand-edit the `;; Version:` header, the `@testCratesDb@` and `@testHarnessJson@` placeholders, or the `cargo`/`rustc` defaults. The version comes from the header plus the part's commit-date suffix, the placeholders are substituted in a patched copy of `test/` that only the ERT phase reads, and the two programs arrive through `;; NIX-EMACS-PROGRAM:` annotations.
+- Keep `Package-Requires` in the `crate.el` header alone. `crate-tree.el`, `ol-crate.el` and `evil-crate.el` are secondary files; package-lint rejects a dependency line outside the main file.
 - Paint a face through a `crate-font-lock-keywords` rule, never through `propertize`. `font-lock-ensure` drops a face that no keyword matches.
 - Guard a JSON `:null` inside the `when-let*` binding, not in the body. `string-replace` errors on `:null`.
 - Do not use `let-alist` on parsed JSON. It expands to `assq`, and `json-parse-buffer` answers hash tables.

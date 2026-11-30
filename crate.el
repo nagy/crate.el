@@ -2,6 +2,8 @@
 
 ;; Copyright (C) 2025-2026  Daniel Nagy
 
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+
 ;; This file is free software: you can redistribute it and/or modify
 ;; it under the terms of the GNU Affero General Public License as
 ;; published by the Free Software Foundation, either version 3 of the
@@ -16,7 +18,7 @@
 ;; License along with this file.  If not, see
 ;; <https://www.gnu.org/licenses/>.
 
-;; Author: Daniel Nagy
+;; Author: Daniel Nagy <danielnagy@posteo.de>
 ;; Version: 0.1.0
 ;; Keywords: tools
 ;; URL: https://github.com/nagy/crate.el
@@ -102,6 +104,7 @@ All caches key on this path, so changing it — even via plain
   :type 'file
   :group 'crate)
 
+;; NIX-EMACS-PROGRAM: crate-cargo-program cargo cargo
 (defcustom crate-cargo-program "cargo"
   "Cargo executable that `crate-visit-directory' runs.
 The Nix build substitutes the store path of the packaged cargo.
@@ -111,6 +114,7 @@ Set it to nil to turn the local-crate command off."
   :group 'crate)
 
 
+;; NIX-EMACS-PROGRAM: crate-rustc-program rustc rustc
 (defcustom crate-rustc-program "rustc"
   "Rustc executable that the crate tree mode runs.
 Cargo runs the compiler that this name reaches, and the Nix build

@@ -71,7 +71,9 @@ pub enum Color {
     /// The red variant.
     Red,
     Green(u8),
-    Blue { deep: bool },
+    Blue {
+        deep: bool,
+    },
 }
 
 impl Color {

@@ -32,7 +32,8 @@
 
 (defconst crate-tree-test--json-path "@testHarnessJson@"
   "Path to the rustdoc JSON of the fixture crate.
-`nix/default.nix' substitutes the store path of `nix/harness-doc.nix'.")
+The flake substitutes the store path of `nix/harness-doc.nix' into the copy
+of `test/' that the check phase runs.")
 
 (defvar crate-tree-test--json nil
   "Parsed fixture document, read once per session.")
