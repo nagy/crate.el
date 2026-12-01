@@ -6,7 +6,7 @@ Emacs Lisp package that browses Rust crates from a local crates.io SQLite
 database. It renders a `magit-section` detail buffer, a `tabulated-list`
 browse table, and an item table of a crate from rustdoc JSON. The rustdoc
 builds run through Nix, or through `cargo doc` for a local crate. Requires
-Emacs 30.1. License: AGPL3+. `README.org` holds the user-facing behaviour
+Emacs 31.1. License: AGPL3+. `README.org` holds the user-facing behaviour
 and every key binding.
 
 ## Layout
@@ -139,7 +139,7 @@ block, and each such file guards the names that it borrows.
 
 | dependency | required? | why |
 |---|---|---|
-| Emacs 30.1 | required | `json-parse-buffer`, `with-memoization`, `string-replace`, `cl-labels` |
+| Emacs 31.1 | required | `incf`, plus `json-parse-buffer`, `with-memoization`, `string-replace`, `cl-labels` |
 | magit-section | required | folds, highlights, section motions |
 | bookmark | required | built-in, crate and tree bookmarks |
 | goto-addr | required | links the URLs of a detail buffer |
