@@ -1429,11 +1429,15 @@ Embark reach the source."
   "Return the source file of the Location cell at point, or nil.
 Serves as a `thing-at-point-provider-alist' entry for
 `crate-tree-mode'.  The `crate-file' text property holds the file that
-rustdoc wrote, and `crate-tree--source-file' resolves it the way
-`crate-tree-visit' does."
-  (when-let* ((file (get-text-property (point) 'crate-file))
-              (directory crate-tree--directory))
-    (crate-tree--source-file directory file)))
+rustdoc wrote: a local build writes a name relative to the crate, and
+a database build names the vendored source that the Nix store keeps,
+so an absolute name answers itself."
+  (when-let* ((file (get-text-property (point) 'crate-file)))
+    (cond
+     ((file-name-absolute-p file)
+      (and (file-exists-p file) file))
+     (crate-tree--directory
+      (crate-tree--source-file crate-tree--directory file)))))
 
 ;;; Rendering
 

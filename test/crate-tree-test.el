@@ -512,9 +512,28 @@ STATE is a plist that `crate-tree-test--apply-state' reads."
     (goto-char (point-min))
     (should (equal (thing-at-point 'filename)
                    "/tmp/crate-tree-test/src/lib.rs"))
-    ;; A database crate carries no source on disk.
+    ;; A relative name needs the directory of the crate.
     (setq crate-tree--directory nil)
     (should-not (crate-tree--thing-at-point-file))))
+
+(ert-deftest crate-tree-thing-at-point-file-in-store ()
+  "A database row answers the vendored source that the Nix store keeps.
+Such a document records an absolute name, so the provider resolves it
+without a crate directory, and drops it once the store path goes."
+  (let ((file (make-temp-file "crate-tree-store-" nil ".rs")))
+    (unwind-protect
+        (with-temp-buffer
+          (insert (crate-tree--location-cell
+                   (crate-tree-item--create :span (list file 12))))
+          (crate-tree-mode)
+          (setq crate-tree--directory nil)
+          (goto-char (point-min))
+          (should (equal (thing-at-point 'filename) file))
+          (should (equal (thing-at-point 'existing-filename) file))
+          (delete-file file)
+          (should-not (crate-tree--thing-at-point-file)))
+      (when (file-exists-p file)
+        (delete-file file)))))
 
 (ert-deftest crate-tree-embark-target-file-at-point ()
   "The finder targets the source file, and stays quiet on plain text."
