@@ -641,7 +641,10 @@ the buffer shows no module tree and explains the fix."
               (make-process
                :name (format "crate-doc-build-%s" name)
                :buffer out
-               :command (list "nix-build" nix-path
+               ;; Without this flag `nix-build' writes `result' into
+               ;; `default-directory', and a database tree starts in
+               ;; the read-only vendor directory of the Nix store.
+               :command (list "nix-build" nix-path "--no-out-link"
                               "--argstr" "crateName" name)
                :noquery t
                :sentinel

@@ -27,6 +27,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'crate-test-helper)
+(require 'ffap)
 
 ;;; Fixtures
 
@@ -34,6 +35,13 @@
   "Path to the rustdoc JSON of the fixture crate.
 The flake substitutes the store path of `nix/harness-doc.nix' into the copy
 of `test/' that the check phase runs.")
+
+(defvar crate-tree-test--fixture-directory
+  (expand-file-name "fixtures/harness/"
+                    (file-name-directory (or load-file-name
+                                             buffer-file-name
+                                             default-directory)))
+  "Directory of the source of the fixture crate.")
 
 (defvar crate-tree-test--json nil
   "Parsed fixture document, read once per session.")
@@ -287,6 +295,20 @@ fixture crate derives nothing, so this document stands in."
        ('visibility "Vis"))
      (plist-get state :reverse))))
 
+(defmacro crate-tree-test--with-crate-source (&rest body)
+  "Run BODY with `root' and `file' naming a temporary crate source.
+ROOT holds a Cargo.toml, and FILE is its src/lib.rs."
+  (declare (indent 0) (debug t))
+  `(let* ((root (file-name-as-directory (make-temp-file "crate-tree-" t)))
+          (file (expand-file-name "src/lib.rs" root)))
+     (unwind-protect
+         (progn
+           (make-directory (file-name-directory file) t)
+           (with-temp-file (expand-file-name "Cargo.toml" root) (insert ""))
+           (with-temp-file file (insert "pub fn f() {}\n"))
+           ,@body)
+       (delete-directory root t))))
+
 (defmacro crate-tree-test--with-table (state &rest body)
   "Apply STATE to a `crate-tree-mode' buffer of the fixture tree, then BODY.
 STATE is a plist that `crate-tree-test--apply-state' reads."
@@ -298,6 +320,7 @@ STATE is a plist that `crate-tree-test--apply-state' reads."
        (crate-tree-mode)
        (setq-local crate-tree--root root)
        (setq-local crate-tree--name "harness")
+       (setq-local crate-tree--source-root crate-tree-test--fixture-directory)
        (crate-tree-test--apply-state ,state)
        (crate-tree--reprint)
        ,@body)))
@@ -491,30 +514,34 @@ STATE is a plist that `crate-tree-test--apply-state' reads."
     (let ((line (buffer-substring-no-properties
                  (line-beginning-position) (line-end-position))))
       (should (string-match-p "pub" line))
-      (should (string-match-p "api.rs:1" line))
+      (should (string-match-p "src/api.rs:1" line))
       (should (string-match-p "Request handling." line)))))
 
 (ert-deftest crate-tree-location-cell-keeps-the-file ()
-  "A Location cell shows the base name, and keeps the real file."
-  (let ((cell (crate-tree--location-cell
-               (crate-tree-item--create :span (list "src/lib.rs" 12)))))
-    (should (equal cell "lib.rs:12"))
-    (should (equal (get-text-property 0 'crate-file cell) "src/lib.rs")))
+  "A Location cell shows the path under the source root, and its line."
+  (let ((item (crate-tree-item--create :span (list "src/lib.rs" 12))))
+    (with-temp-buffer
+      (setq-local crate-tree--source-root "/tmp/crate-tree-test/")
+      (let ((cell (crate-tree--location-cell item)))
+        (should (equal cell "src/lib.rs:12"))
+        (should (equal (get-text-property 0 'crate-file cell) "src/lib.rs"))))
+    ;; A name without a source root keeps its base name.
+    (should (equal (crate-tree--location-cell item) "lib.rs:12")))
   (should (equal (crate-tree--location-cell (crate-tree-item--create)) "")))
 
 (ert-deftest crate-tree-thing-at-point-file ()
   "`thing-at-point' answers the source file of the Location cell."
-  (with-temp-buffer
-    (insert (crate-tree--location-cell
-             (crate-tree-item--create :span (list "src/lib.rs" 12))))
-    (crate-tree-mode)
-    (setq crate-tree--directory "/tmp/crate-tree-test/")
-    (goto-char (point-min))
-    (should (equal (thing-at-point 'filename)
-                   "/tmp/crate-tree-test/src/lib.rs"))
-    ;; A relative name needs the directory of the crate.
-    (setq crate-tree--directory nil)
-    (should-not (crate-tree--thing-at-point-file))))
+  (crate-tree-test--with-crate-source
+    (with-temp-buffer
+      (insert (crate-tree--location-cell
+               (crate-tree-item--create :span (list "src/lib.rs" 12))))
+      (crate-tree-mode)
+      (setq crate-tree--source-root root)
+      (goto-char (point-min))
+      (should (equal (thing-at-point 'filename) file))
+      ;; A relative name needs the directory of the crate.
+      (setq crate-tree--source-root nil)
+      (should-not (crate-tree--thing-at-point-file)))))
 
 (ert-deftest crate-tree-thing-at-point-file-in-store ()
   "A database row answers the vendored source that the Nix store keeps.
@@ -526,7 +553,6 @@ without a crate directory, and drops it once the store path goes."
           (insert (crate-tree--location-cell
                    (crate-tree-item--create :span (list file 12))))
           (crate-tree-mode)
-          (setq crate-tree--directory nil)
           (goto-char (point-min))
           (should (equal (thing-at-point 'filename) file))
           (should (equal (thing-at-point 'existing-filename) file))
@@ -535,22 +561,45 @@ without a crate directory, and drops it once the store path goes."
       (when (file-exists-p file)
         (delete-file file)))))
 
+(ert-deftest crate-tree-source-root-from-store ()
+  "A database tree starts at the crate root that holds its source."
+  (crate-tree-test--with-crate-source
+    (with-temp-buffer
+      (crate-tree-mode)
+      (setq-local crate-tree--name "harness")
+      (setq-local crate-tree--directory nil)
+      (setq-local crate-tree--root
+                  (crate-tree-item--create
+                   :path "harness" :name "harness" :kind 'module
+                   :kind-word "mod" :vis-word "pub" :span (list file 1)))
+      (crate-tree--set-source-root)
+      (should (equal crate-tree--source-root root))
+      (should (equal default-directory root))
+      (should (equal (crate-tree--location-cell crate-tree--root)
+                     "src/lib.rs:1"))
+      (let ((inhibit-read-only t))
+        (insert (crate-tree--location-cell crate-tree--root)))
+      (goto-char (point-min))
+      (should (equal (thing-at-point 'filename) file))
+      (should (equal (ffap-file-at-point) "src/lib.rs")))))
+
 (ert-deftest crate-tree-embark-target-file-at-point ()
   "The finder targets the source file, and stays quiet on plain text."
-  (with-temp-buffer
-    (insert (crate-tree--location-cell
-             (crate-tree-item--create :span (list "src/lib.rs" 12))))
-    (crate-tree-mode)
-    (setq crate-tree--directory "/tmp/crate-tree-test/")
-    (goto-char (point-min))
-    (let ((target (crate-tree--embark-target-file-at-point)))
-      (should (eq (car target) 'file))
-      (should (equal (cadr target) "/tmp/crate-tree-test/src/lib.rs"))
-      (should (equal (cddr target) (cons (point-min) (point-max))))))
-  (with-temp-buffer
-    (insert "plain text")
-    (goto-char (point-min))
-    (should-not (crate-tree--embark-target-file-at-point))))
+  (crate-tree-test--with-crate-source
+    (with-temp-buffer
+      (insert (crate-tree--location-cell
+               (crate-tree-item--create :span (list "src/lib.rs" 12))))
+      (crate-tree-mode)
+      (setq crate-tree--source-root root)
+      (goto-char (point-min))
+      (let ((target (crate-tree--embark-target-file-at-point)))
+        (should (eq (car target) 'file))
+        (should (equal (cadr target) file))
+        (should (equal (cddr target) (cons (point-min) (point-max))))))
+    (with-temp-buffer
+      (insert "plain text")
+      (goto-char (point-min))
+      (should-not (crate-tree--embark-target-file-at-point)))))
 
 (ert-deftest crate-tree-mode-toggle-folds ()
   "`TAB' hides the children of the row at point."
@@ -726,21 +775,30 @@ without a crate directory, and drops it once the store path goes."
                      "https://docs.rs/harness/latest/harness/api/net/connect")))))
 
 (ert-deftest crate-tree-mode-visit-without-source ()
-  "A crate with no source on disk refuses to jump."
+  "A row with no source file refuses to jump."
   (crate-tree-test--with-buffer
+    (setq-local crate-tree--directory nil)
+    (setq-local crate-tree--source-root nil)
     (crate-tree-test--goto "harness::Half::fetch")
     (should-error (crate-tree-visit) :type 'user-error)))
 
 (ert-deftest crate-tree-mode-base-visit ()
   "The inherited visit command reaches `list-row-visit'."
   (crate-tree-test--with-buffer
-    (let (opened)
-      (setq-local crate-tree--directory "/tmp/crate-tree-test/")
-      (cl-letf (((symbol-function 'find-file)
-                 (lambda (file) (setq opened file))))
-        (crate-tree-test--goto "harness::api")
-        (list-mode-visit-row))
-      (should (equal opened "/tmp/crate-tree-test/src/api.rs")))))
+    (let ((directory (make-temp-file "crate-tree-test" t)))
+      (unwind-protect
+          (let ((file (expand-file-name "src/api.rs" directory))
+                opened)
+            (make-directory (file-name-directory file) t)
+            (with-temp-file file (insert ""))
+            (setq-local crate-tree--source-root
+                        (file-name-as-directory directory))
+            (cl-letf (((symbol-function 'find-file)
+                       (lambda (file) (setq opened file))))
+              (crate-tree-test--goto "harness::api")
+              (list-mode-visit-row))
+            (should (equal opened file)))
+        (delete-directory directory t)))))
 
 (ert-deftest crate-tree-mode-visit-source ()
   "The visit command opens the span of the row."
@@ -753,7 +811,8 @@ without a crate directory, and drops it once the store path goes."
             (with-temp-file file
               (dotimes (line 100)
                 (insert (format "// line %d\n" (1+ line)))))
-            (setq-local crate-tree--directory directory)
+            (setq-local crate-tree--source-root
+                        (file-name-as-directory directory))
             (crate-tree-test--goto "harness::Half::fetch")
             (crate-tree-visit)
             (should (equal (buffer-file-name) file))
@@ -763,6 +822,30 @@ without a crate directory, and drops it once the store path goes."
         (when-let* ((buffer (find-buffer-visiting file)))
           (kill-buffer buffer))
         (delete-directory directory t)))))
+
+(ert-deftest crate-tree-mode-visit-store-source ()
+  "A database row opens the vendored source read-only."
+  (crate-tree-test--with-crate-source
+    (with-temp-file file
+      (dotimes (line 100)
+        (insert (format "// line %d\n" (1+ line)))))
+    (unwind-protect
+        (with-temp-buffer
+          (crate-tree-mode)
+          (setq-local crate-tree--directory nil)
+          (setq-local crate-tree--source-root nil)
+          (let ((item (crate-tree-item--create
+                       :path "harness" :name "harness" :kind 'module
+                       :kind-word "mod" :vis-word "pub"
+                       :span (list file 12))))
+            (cl-letf (((symbol-function 'file-writable-p)
+                       (lambda (_) nil)))
+              (crate-tree--visit-item item))
+            (should (equal (buffer-file-name) file))
+            (should buffer-read-only)
+            (should (equal (line-number-at-pos) 12))))
+      (when-let* ((buffer (find-buffer-visiting file)))
+        (kill-buffer buffer)))))
 
 (ert-deftest crate-tree-mode-visit-workspace-span ()
   "A span that rustdoc wrote against the workspace root opens."
@@ -782,6 +865,7 @@ without a crate directory, and drops it once the store path goes."
               (dotimes (line 100)
                 (insert (format "// line %d\n" (1+ line)))))
             (setq-local crate-tree--directory (directory-file-name member))
+            (setq-local crate-tree--source-root nil)
             (crate-tree-test--goto "harness::Half::fetch")
             (crate-tree-visit)
             (should (equal (buffer-file-name) file)))

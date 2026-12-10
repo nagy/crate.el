@@ -99,7 +99,13 @@ its face while the column or row face paints the name alone.
 `crate-tree--folded` stays the one view state that the mode owns, and
 every fold command writes it before it calls `list-mode-collapse-row`
 or `list-mode-expand-row`, so a rebuild reopens exactly the rows that
-the set leaves open.
+the set leaves open. `crate-tree--source-root` names the directory that
+the rustdoc spans are relative to: the workspace root of a local crate
+or the vendored crate root in the Nix store. `crate-tree--set-source-root`
+sets it from the root item's span and points `default-directory` there,
+so ffap and `find-file-at-point` resolve the printed cell; Embark reads
+the `crate-file` property. A database root is read-only, so a spawned
+tool must write no GC root there.
 
 ### Optional layers
 

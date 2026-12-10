@@ -346,6 +346,13 @@ names no impl method and no trait member."
 (defvar-local crate-tree--directory nil
   "Directory of the crate source, or nil for a crate with no source.")
 
+(defvar-local crate-tree--source-root nil
+  "Directory that the source names of the tree are relative to.
+A local tree names the crate or the workspace root, and a database
+tree names the vendored crate in the Nix store.  The mode sets
+`default-directory' to it, so ffap and `find-file-at-point' resolve
+the Location cell.")
+
 (defvar-local crate-tree--folded nil
   "Hash set of the item paths that are folded.")
 
@@ -741,8 +748,9 @@ start folded.
 \\[crate-tree-toggle] folds or unfolds a row, `1' to `9' set the
 depth, \\[crate-tree-sort] cycles the sibling order, and the `f'
 prefix filters the table.  \\[crate-tree-visit] opens the source of
-a row of a local crate, \\[crate-tree-browse-url] opens its docs.rs
-page, and \\[crate-tree-copy-path] copies its item path."
+a row, read-only when that source is the vendored copy in the Nix
+store, \\[crate-tree-browse-url] opens its docs.rs page, and
+\\[crate-tree-copy-path] copies its item path."
   :interactive nil
   (setq-local crate-tree--folded (make-hash-table :test #'equal))
   (setq-local crate-tree--kinds crate-tree--default-kinds)
@@ -764,9 +772,9 @@ page, and \\[crate-tree-copy-path] copies its item path."
   (setq-local list-mode-evil-auto-enable nil)
   (when (bound-and-true-p list-mode-evil-mode)
     (list-mode-evil-mode -1))
-  ;; A Location cell shows the base name alone, so a text property
-  ;; keeps the file that rustdoc wrote.  `thing-at-point' reads that
-  ;; property through the provider.
+  ;; The Location cell shows the file relative to the source root, so a
+  ;; text property keeps the file that rustdoc wrote.  `thing-at-point'
+  ;; reads that property through the provider.
   (setq-local thing-at-point-provider-alist
               (cons '(filename . crate-tree--thing-at-point-file)
                     thing-at-point-provider-alist))
@@ -1358,7 +1366,8 @@ A `:failed' sentinel or nil leaves the old tree and its status in
 place, so the table keeps naming why it holds no row."
   (when (and json (not (eq json :failed)))
     (setq crate-tree--root (crate-tree--items json)
-          crate-tree--status nil))
+          crate-tree--status nil)
+    (crate-tree--set-source-root))
   (crate-tree--reprint))
 
 (defun crate-tree--apply-doc (name)
@@ -1413,14 +1422,30 @@ item."
                             (concat "\n" docs)
                           "")))))
 
+(defun crate-tree--span-label (file)
+  "Return the Location label of FILE.
+An absolute name of a database document answers relative to the
+vendored crate root, and a name without a source root keeps its base
+name, so ffap never resolves it against an unrelated directory."
+  (declare (side-effect-free t))
+  (if (not crate-tree--source-root)
+      (file-name-nondirectory file)
+    (if (not (file-name-absolute-p file))
+        file
+      (let ((relative (file-relative-name file crate-tree--source-root)))
+        (if (string-prefix-p ".." relative)
+            (file-name-nondirectory file)
+          relative)))))
+
 (defun crate-tree--location-cell (item)
   "Return the location cell of ITEM.
-The cell shows the base name alone, and its `crate-file' text
-property names the file that rustdoc wrote, so `thing-at-point' and
-Embark reach the source."
+The cell shows the file relative to `crate-tree--source-root' and its
+line, and its `crate-file' text property names the file that rustdoc
+wrote, so `thing-at-point' and Embark reach the source."
+  (declare (side-effect-free t))
   (if-let* ((span (crate-tree-item-span item)))
       (propertize (format "%s:%s"
-                          (file-name-nondirectory (car span))
+                          (crate-tree--span-label (car span))
                           (cadr span))
                   'crate-file (car span))
     ""))
@@ -1429,15 +1454,9 @@ Embark reach the source."
   "Return the source file of the Location cell at point, or nil.
 Serves as a `thing-at-point-provider-alist' entry for
 `crate-tree-mode'.  The `crate-file' text property holds the file that
-rustdoc wrote: a local build writes a name relative to the crate, and
-a database build names the vendored source that the Nix store keeps,
-so an absolute name answers itself."
+rustdoc wrote, and `crate-tree--source-path' resolves it."
   (when-let* ((file (get-text-property (point) 'crate-file)))
-    (cond
-     ((file-name-absolute-p file)
-      (and (file-exists-p file) file))
-     (crate-tree--directory
-      (crate-tree--source-file crate-tree--directory file)))))
+    (crate-tree--source-path file)))
 
 ;;; Rendering
 
@@ -1738,23 +1757,97 @@ file answers."
                           bases))
         (expand-file-name file (car bases)))))
 
+(defun crate-tree--first-span ()
+  "Return the first (FILE LINE) span of the tree, or nil.
+The rustdoc root item carries a span, so this names the file of the
+crate root."
+  (declare (side-effect-free t))
+  (let ((stack (and crate-tree--root (list crate-tree--root)))
+        span)
+    (while (and stack (not span))
+      (let ((item (pop stack)))
+        (setq span (crate-tree-item-span item))
+        (dolist (child (crate-tree-item-children item))
+          (push child stack))))
+    span))
+
+(defun crate-tree--span-base (directory file)
+  "Return the base of DIRECTORY that holds FILE, or nil."
+  (declare (side-effect-free t))
+  (seq-find (lambda (base) (file-exists-p (expand-file-name file base)))
+            (crate-tree--source-bases directory)))
+
+(defun crate-tree--store-root (file)
+  "Return the crate root of the database span FILE, or nil.
+A database document names an absolute path in the vendor directory
+that the Nix store keeps, and the crate root holds its Cargo.toml."
+  (declare (side-effect-free t))
+  (and (file-name-absolute-p file)
+       (file-exists-p file)
+       (locate-dominating-file file "Cargo.toml")))
+
+(defun crate-tree--set-source-root ()
+  "Name the directory that the source names of the tree are relative to.
+A local tree takes the base that holds the first span, so a member of
+a workspace agrees with the root that rustdoc wrote against.  A
+database tree takes the vendored crate root in the Nix store.  The
+buffer then starts at that directory, so ffap and
+`find-file-at-point' resolve the Location cell."
+  (let ((span (crate-tree--first-span)))
+    (setq-local crate-tree--source-root
+                (cond
+                 ((and span (file-name-absolute-p (car span)))
+                  (or (crate-tree--store-root (car span))
+                      (and crate-tree--directory
+                           (car (crate-tree--source-bases
+                                 crate-tree--directory)))))
+                 ((and span crate-tree--directory)
+                  (or (crate-tree--span-base crate-tree--directory (car span))
+                      (car (crate-tree--source-bases
+                            crate-tree--directory))))
+                 (crate-tree--directory
+                  (car (crate-tree--source-bases crate-tree--directory)))))
+    (when crate-tree--source-root
+      (setq-local default-directory
+                  (file-name-as-directory crate-tree--source-root)))))
+
+(defun crate-tree--source-path (file)
+  "Return the source file that FILE names in this buffer, or nil.
+A database span is absolute, and a local span is relative to
+`crate-tree--source-root'.  A name that the root does not hold falls
+back to the base search of `crate-tree--source-file'."
+  (declare (side-effect-free t))
+  (if (file-name-absolute-p file)
+      (and (file-exists-p file) file)
+    (let ((resolved (and crate-tree--source-root
+                         (expand-file-name file crate-tree--source-root))))
+      (or (and resolved (file-exists-p resolved) resolved)
+          (when crate-tree--directory
+            (let ((fallback (crate-tree--source-file
+                             crate-tree--directory file)))
+              (and (file-exists-p fallback) fallback)))))))
+
 (defun crate-tree--visit-item (item)
   "Open the source of ITEM, an item of the crate in this buffer.
-A crate that came from the database carries no source on disk, so
-this function signals a `user-error' there."
-  (unless crate-tree--directory
-    (user-error "No source for this crate"))
+A source that the buffer cannot write, as the vendored file in the
+Nix store, opens read-only."
   (let ((span (crate-tree-item-span item)))
     (unless span
       (user-error "%s carries no span" (crate-tree-item-name item)))
-    (find-file (crate-tree--source-file crate-tree--directory (car span)))
-    (goto-char (point-min))
-    (forward-line (1- (cadr span)))))
+    (let ((file (crate-tree--source-path (car span))))
+      (unless file
+        (user-error "No source for %s" (crate-tree-item-name item)))
+      (funcall (if (file-writable-p file)
+                   #'find-file
+                 #'find-file-read-only)
+               file)
+      (goto-char (point-min))
+      (forward-line (1- (cadr span))))))
 
 (defun crate-tree-visit ()
   "Open the source of the row at point.
-A crate that came from the database carries no source on disk, so
-this command signals a `user-error' there."
+A database row names the vendored source in the Nix store, so that
+file opens read-only."
   (interactive)
   (crate-tree--visit-item (crate-tree--row-item)))
 
@@ -1786,9 +1879,9 @@ outlived the load turns it off here."
 
 (defun crate-tree--embark-target-file-at-point ()
   "Target the source file of the Location cell at point.
-The cell shows the base name alone, so `ffap-file-at-point' guesses a
-file in the wrong directory.  This finder reads the `crate-file' text
-property instead, and answers nil outside a row that carries one."
+Embark reads the `crate-file' text property, so the target keeps the
+file that rustdoc wrote even when a narrow cell cuts the printed name.
+The finder answers nil outside a row that carries the property."
   (when-let* ((file (crate-tree--thing-at-point-file))
               (bounds (crate--property-bounds 'crate-file)))
     (cons 'file (cons file bounds))))

@@ -2252,6 +2252,25 @@ Published name, canonical form, and versioned URL all open the crate."
 
 ;;; Doc build
 
+(ert-deftest crate-doc-build-writes-no-result-link ()
+  "The spawned `nix-build' keeps its result out of the current directory.
+A tree buffer starts at a read-only source root, where `nix-build'
+refuses to create a garbage-collector root."
+  (let ((crate-doc--cache (make-hash-table :test 'equal))
+        (crate-doc--in-flight (make-hash-table :test 'equal))
+        (crate-doc--status (make-hash-table :test 'equal))
+        command)
+    (cl-letf (((symbol-function 'crate-doc--nix-path)
+               (lambda () "/fake/crate-doc.nix"))
+              ((symbol-function 'executable-find)
+               (lambda (_) "/usr/bin/nix-build"))
+              ((symbol-function 'make-process)
+               (lambda (&rest args)
+                 (setq command (plist-get args :command))
+                 'fake-proc)))
+      (should (crate-doc--start-build "serde"))
+      (should (member "--no-out-link" command)))))
+
 (ert-deftest crate-doc-build-missing-nix ()
   "Without `nix-build', no build spawns and the negative caches."
   (let ((crate-doc--cache (make-hash-table :test 'equal))
