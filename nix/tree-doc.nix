@@ -1,30 +1,41 @@
-# tree-doc.nix — rustdoc JSON of a local crate, built in the sandbox
-#
-# Companion of crate.el, invoked as:
-#   nix-build tree-doc.nix --argstr crateDir /abs/workspace \
-#     --argstr manifestPath my-crate/Cargo.toml --argstr libName my_crate
-#
-# Output: $out/tree.json
-#
-# CRATE-DIR is the workspace root, because a member resolves its path
-# dependencies and its `[patch]' entries against siblings.  The build
-# copies that tree, so the crate source, its lockfile and the rustc
-# version reach the derivation hash and the Nix store caches the
-# document.  A crate without a lockfile builds with `--offline' alone,
-# which succeeds for a dependency-free crate and fails for every other
-# crate, because no resolver answers inside the sandbox.
-#
-# Stable rustc emits JSON behind `-Z unstable-options', and
-# RUSTC_BOOTSTRAP lifts the gate.  The rustc version pins the document
-# format.
+/**
+  Rustdoc JSON of a local crate, built in the Nix sandbox.
+
+  Companion of `crate.el`, invoked as:
+
+  ```sh
+  nix-build tree-doc.nix --argstr crateDir /abs/workspace \
+    --argstr manifestPath my-crate/Cargo.toml --argstr libName my_crate
+  ```
+
+  Output: `$out/tree.json`
+
+  `crateDir` is the workspace root, because a member resolves its path
+  dependencies and its `[patch]` entries against siblings.  The build
+  copies that tree, so the crate source, its lockfile and the rustc
+  version reach the derivation hash and the Nix store caches the
+  document.  A crate without a lockfile builds with `--offline` alone,
+  which succeeds for a dependency-free crate and fails for every other
+  crate, because no resolver answers inside the sandbox.
+
+  Stable rustc emits JSON behind `-Z unstable-options`, and
+  `RUSTC_BOOTSTRAP` lifts the gate.  The rustc version pins the document
+  format.
+*/
 
 {
   pkgs ? import <nixpkgs> { },
-  # Absolute path of the workspace root.
+  /**
+    Absolute path of the workspace root.
+  */
   crateDir,
-  # Manifest of the documented package, relative to CRATE-DIR.
+  /**
+    Manifest of the documented package, relative to `crateDir`.
+  */
   manifestPath,
-  # Name of the library target, which names the JSON file.
+  /**
+    Name of the library target, which names the JSON file.
+  */
   libName,
 }:
 

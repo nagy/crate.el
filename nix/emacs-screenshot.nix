@@ -1,17 +1,25 @@
-# Render the README screenshot.
-#
-# Boots Emacs under Xvfb, opens the `Crate: serde' buffer and exports
-# the frame.  Both dependencies come from the flake.
+/**
+  Render the README screenshot.
+
+  Boots Emacs under Xvfb, opens the `Crate: serde` buffer and exports the
+  frame.  Both dependencies come from the flake.
+*/
 
 {
   pkgs ? import <nixpkgs> { },
   lib ? pkgs.lib,
   emacs ? pkgs.emacs,
-  # The package, inside the screenshot Emacs.
+  /**
+    The package, inside the screenshot Emacs.
+  */
   crateEl,
-  # Fixture crates-io.db, used as `crate-data-path'.
+  /**
+    Fixture `crates-io.db`, used as `crate-data-path`.
+  */
   testCratesDb,
-  # Supplies mkGitRepository for the bare `.git' directory.
+  /**
+    Supplies `mkGitRepository` for the bare `.git` directory.
+  */
   nurLib,
 }:
 

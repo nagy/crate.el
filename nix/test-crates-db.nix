@@ -1,7 +1,9 @@
-# Fixture SQLite database for crate.el tests.
-#
-# The schema mirrors the real crates-io.db (STRICT tables, WITHOUT
-# ROWID on the primary key).  Tests point `crate-data-path' here.
+/**
+  Fixture SQLite database for `crate.el` tests.
+
+  The schema mirrors the real `crates-io.db` (STRICT tables, WITHOUT
+  ROWID on the primary key).  Tests point `crate-data-path` here.
+*/
 
 {
   pkgs ? import <nixpkgs> { },

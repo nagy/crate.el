@@ -142,6 +142,7 @@ block, and each such file guards the names that it borrows.
 - Put a helper that only a mode body calls in a `cl-labels` closure. A section inserter stays at top level, because a user names it in a hook.
 - Use a `defconst` for a non-configurable string that several places share.
 - Insert an empty line before a section that follows another section.
+- A Nix doc comment starts with `/**` before the documented node and carries a CommonMark body (RFC 145). A `#` comment explains the implementation.
 
 ## Testing
 

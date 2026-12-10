@@ -1,10 +1,18 @@
-# Companion Nix file for crate.el, invoked as:
-#   nix-build crate-doc.nix --argstr crateName serde
-#
-# Output: rustdoc JSON for the crate under $out/share/doc/.
-#
 # TODO: switch to stable rustc once
 # <https://github.com/rust-lang/cargo/issues/12103> stabilizes.
+
+/**
+  Rustdoc JSON for one crates.io crate, built from a generated driver
+  crate that depends on it by name.
+
+  Companion of `crate.el`, invoked as:
+
+  ```sh
+  nix-build crate-doc.nix --argstr crateName serde
+  ```
+
+  Output: rustdoc JSON for the crate under `$out/share/doc/`.
+*/
 
 {
   pkgs ? import <nixpkgs> { },
@@ -29,7 +37,9 @@ let
   };
   crane = import craneSrc { inherit pkgs; };
 
-  # The local index lets the lockfile resolve with no network.
+  /**
+    The local index lets the lockfile resolve with no network.
+  */
   cratesIoIndex = pkgs.fetchFromGitHub {
     owner = "rust-lang";
     repo = "crates.io-index";
@@ -37,7 +47,9 @@ let
     hash = "sha256-mOBKMzftjO6MpGsYqec4nakDJwP1ci0Jb3k2dHQ1t2g=";
   };
 
-  # cargo config that uses the local crates.io-index
+  /**
+    Cargo config that uses the local crates.io index.
+  */
   cargoConfig = pkgs.linkFarm "crate-doc-cargo-home" {
     "config.toml" = pkgs.writers.writeTOML "config.toml" {
       source.crates-io.replace-with = "local-copy";
