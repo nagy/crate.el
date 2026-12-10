@@ -260,11 +260,6 @@ fixture crate derives nothing, so this document stands in."
 
 ;;; Rows
 
-(defun crate-tree-test--row-names (state)
-  "Return the names of the rows that STATE shows."
-  (mapcar (lambda (row) (crate-tree-item-name (car row)))
-          (crate-tree--rows (crate-tree-test--root) state)))
-
 (defun crate-tree-test--folded (&rest paths)
   "Return a fold set that holds PATHS."
   (let ((folded (make-hash-table :test #'equal)))
@@ -272,109 +267,30 @@ fixture crate derives nothing, so this document stands in."
       (puthash path t folded))
     folded))
 
-(ert-deftest crate-tree-rows-default-order ()
-  "The default state shows every kind of the cargo-modules set, in source order."
-  (crate-tree-test--with-root
-    (let ((rows (crate-tree--rows root nil)))
-      (should (equal (mapcar (lambda (row) (crate-tree-item-name (car row)))
-                             (seq-take rows 5))
-                     '("harness" "api" "net" "connect" "handshake")))
-      (should (equal (mapcar #'cdr (seq-take rows 3)) '(0 1 2)))
-      (should (equal (crate-tree-item-name (car (car (last rows)))) "name")))))
+(defun crate-tree-test--apply-state (state)
+  "Apply the view STATE, a plist, to the current tree buffer."
+  (setq-local crate-tree--folded
+              (or (plist-get state :folded) (make-hash-table :test #'equal)))
+  (setq-local crate-tree--kinds
+              (if (plist-member state :kinds)
+                  (plist-get state :kinds)
+                crate-tree--default-kinds))
+  (setq-local crate-tree--public-only (plist-get state :public-only))
+  (setq-local crate-tree--focus (plist-get state :focus))
+  (setq-local crate-tree--max-depth (plist-get state :max-depth))
+  (setq-local crate-tree--reverse (plist-get state :reverse))
+  (when-let* ((sort (plist-get state :sort)))
+    (list-mode-set-sort
+     (pcase sort
+       ('name "Name")
+       ('kind "Kind")
+       ('visibility "Vis"))
+     (plist-get state :reverse))))
 
-(ert-deftest crate-tree-rows-default-kinds-drop-extra-kinds ()
-  "Fields, variants, consts, statics, macros and uses stay hidden by default."
-  (crate-tree-test--with-root
-    (let ((names (crate-tree-test--row-names nil)))
-      (dolist (name '("left" "Red" "LIMIT" "NAME" "make_half"))
-        (should-not (member name names))))))
-
-(ert-deftest crate-tree-rows-kind-filter ()
-  "The kind list gates a whole subtree, and the root never drops."
-  (crate-tree-test--with-root
-    (let ((names (crate-tree-test--row-names '(:kinds (module)))))
-      (should (equal names '("harness" "api" "net" "parse" "hidden"
-                             "inner" "money" "currency"))))
-    (should (equal (crate-tree-test--row-names '(:kinds ())) '("harness")))))
-
-(ert-deftest crate-tree-rows-extra-kinds ()
-  "A kind list that names a field shows the field and its parent."
-  (crate-tree-test--with-root
-    (let ((names (crate-tree-test--row-names
-                  '(:kinds (module struct struct-field function)))))
-      (should (member "left" names))
-      (should (member "right" names))
-      (should (member "Half" names))
-      (should-not (member "Red" names)))))
-
-(ert-deftest crate-tree-rows-fold ()
-  "A folded item keeps its row and hides every descendant."
-  (crate-tree-test--with-root
-    (let ((names (crate-tree-test--row-names
-                  (list :folded (crate-tree-test--folded "harness::api")))))
-      (should (member "api" names))
-      (should-not (member "net" names))
-      (should-not (member "connect" names))
-      (should (member "hidden" names)))))
-
-(ert-deftest crate-tree-rows-fold-keeps-depth ()
-  "A fold leaves the depth of the rows around it alone."
-  (crate-tree-test--with-root
-    (let* ((state (list :folded (crate-tree-test--folded "harness::api")))
-           (rows (crate-tree--rows root state))
-           (hidden (seq-find (lambda (row)
-                               (equal (crate-tree-item-name (car row))
-                                      "hidden"))
-                             rows)))
-      (should (equal (cdr hidden) 1)))))
-
-(ert-deftest crate-tree-rows-public-only ()
-  "The public filter drops a non-public item and its subtree."
-  (crate-tree-test--with-root
-    (let ((names (crate-tree-test--row-names '(:public-only t))))
-      (should (member "connect" names))
-      (should-not (member "handshake" names))
-      (should-not (member "root_private" names))
-      (should-not (member "hidden" names))
-      ;; `hidden_public' is reachable from nowhere, because its module
-      ;; is not public, so the filter drops it with its module.
-      (should-not (member "hidden_public" names)))))
-
-(ert-deftest crate-tree-rows-max-depth ()
-  "The depth limit cuts every row below it."
-  (crate-tree-test--with-root
-    (let ((rows (crate-tree--rows root '(:max-depth 1))))
-      (should (seq-every-p (lambda (row) (<= (cdr row) 1)) rows))
-      (should (= (length rows) 10)))))
-
-(ert-deftest crate-tree-rows-focus ()
-  "The focus keeps the matching subtree and the ancestors of the match."
-  (crate-tree-test--with-root
-    (should (equal (crate-tree-test--row-names '(:focus "net"))
-                   '("harness" "api" "net" "connect" "handshake"
-                     "Socket" "open")))))
-
-(ert-deftest crate-tree-rows-sort-name ()
-  "A name sort orders every sibling list, parents first."
-  (crate-tree-test--with-root
-    (let ((names (crate-tree-test--row-names '(:sort name))))
-      (should (equal (seq-take names 3) '("harness" "Alias" "Color")))
-      (should (equal (seq-drop names (- (length names) 2))
-                     '("root_private" "root_public"))))))
-
-(ert-deftest crate-tree-rows-sort-reverse ()
-  "A reversed sort reverses the whole list."
-  (crate-tree-test--with-root
-    (let ((names (crate-tree-test--row-names '(:sort name :reverse t))))
-      (should (equal (seq-take names 3) '("harness" "root_public"
-                                          "root_private"))))))
-
-
-;;; Mode
-
-(defmacro crate-tree-test--with-buffer (&rest body)
-  "Run BODY in a `crate-tree-mode' buffer of the fixture crate."
-  (declare (indent 0) (debug t))
+(defmacro crate-tree-test--with-table (state &rest body)
+  "Apply STATE to a `crate-tree-mode' buffer of the fixture tree, then BODY.
+STATE is a plist that `crate-tree-test--apply-state' reads."
+  (declare (indent 1) (debug t))
   `(let ((root (crate-tree-test--root)))
      (unless root
        (ert-skip "Fixture rustdoc JSON is absent"))
@@ -382,12 +298,154 @@ fixture crate derives nothing, so this document stands in."
        (crate-tree-mode)
        (setq-local crate-tree--root root)
        (setq-local crate-tree--name "harness")
+       (crate-tree-test--apply-state ,state)
        (crate-tree--reprint)
        ,@body)))
 
+(defun crate-tree-test--visible ()
+  "Return the printed rows of the current table, as (ROW . DEPTH) conses."
+  (list-mode-visible-rows))
+
+(defun crate-tree-test--item-of (row)
+  "Return the item that ROW prints."
+  (crate-tree-row-item row))
+
+(defun crate-tree-test--row-of (path)
+  "Return the printed row whose item path is PATH."
+  (car (seq-find (lambda (pair) (equal (list-row-key (car pair)) path))
+                 (crate-tree-test--visible))))
+
+(defun crate-tree-test--row-names (&optional state)
+  "Return the names of the rows that STATE shows."
+  (crate-tree-test--with-table state
+    (mapcar (lambda (pair) (crate-tree-item-name
+                            (crate-tree-test--item-of (car pair))))
+            (crate-tree-test--visible))))
+
+(ert-deftest crate-tree-rows-default-order ()
+  "The default state shows every kind of the cargo-modules set, in source order."
+  (crate-tree-test--with-table nil
+    (let ((rows (crate-tree-test--visible)))
+      (should (equal (mapcar (lambda (pair)
+                               (crate-tree-item-name
+                                (crate-tree-test--item-of (car pair))))
+                             (seq-take rows 5))
+                     '("harness" "api" "net" "connect" "handshake")))
+      (should (equal (mapcar #'cdr (seq-take rows 3)) '(0 1 2)))
+      (should (equal (crate-tree-item-name
+                      (crate-tree-test--item-of
+                       (caar (last rows))))
+                     "name")))))
+
+(ert-deftest crate-tree-rows-default-kinds-drop-extra-kinds ()
+  "Fields, variants, consts, statics, macros and uses stay hidden by default."
+  (let ((names (crate-tree-test--row-names nil)))
+    (dolist (name '("left" "Red" "LIMIT" "NAME" "make_half"))
+      (should-not (member name names)))))
+
+(ert-deftest crate-tree-rows-kind-filter ()
+  "The kind list gates a whole subtree, and the root never drops."
+  (let ((names (crate-tree-test--row-names '(:kinds (module)))))
+    (should (equal names '("harness" "api" "net" "parse" "hidden"
+                           "inner" "money" "currency"))))
+  (should (equal (crate-tree-test--row-names '(:kinds ())) '("harness"))))
+
+(ert-deftest crate-tree-rows-extra-kinds ()
+  "A kind list that names a field shows the field and its parent."
+  (let ((names (crate-tree-test--row-names
+                '(:kinds (module struct struct-field function)))))
+    (should (member "left" names))
+    (should (member "right" names))
+    (should (member "Half" names))
+    (should-not (member "Red" names))))
+
+(ert-deftest crate-tree-rows-fold ()
+  "A folded item keeps its row and hides every descendant."
+  (let ((names (crate-tree-test--row-names
+                (list :folded (crate-tree-test--folded "harness::api")))))
+    (should (member "api" names))
+    (should-not (member "net" names))
+    (should-not (member "connect" names))
+    (should (member "hidden" names))))
+
+(ert-deftest crate-tree-rows-fold-keeps-depth ()
+  "A fold leaves the depth of the rows around it alone."
+  (crate-tree-test--with-table
+      (list :folded (crate-tree-test--folded "harness::api"))
+    (let ((hidden (seq-find (lambda (pair)
+                              (equal (crate-tree-item-name
+                                      (crate-tree-test--item-of (car pair)))
+                                     "hidden"))
+                            (crate-tree-test--visible))))
+      (should (equal (cdr hidden) 1)))))
+
+(ert-deftest crate-tree-rows-public-only ()
+  "The public filter keeps the private ancestor of a public item."
+  (let ((names (crate-tree-test--row-names '(:public-only t))))
+    (should (member "connect" names))
+    (should-not (member "handshake" names))
+    (should-not (member "root_private" names))
+    ;; `hidden' is private, but it holds a public item, so it stays as
+    ;; the context of that item.
+    (should (member "hidden" names))
+    (should (member "hidden_public" names))))
+
+(ert-deftest crate-tree-rows-max-depth ()
+  "The depth limit cuts every row below it."
+  (crate-tree-test--with-table '(:max-depth 1)
+    (let ((rows (crate-tree-test--visible)))
+      (should (seq-every-p (lambda (pair) (<= (cdr pair) 1)) rows))
+      (should (= (length rows) 10)))))
+
+(ert-deftest crate-tree-rows-focus ()
+  "The focus keeps the matching subtree and the ancestors of the match."
+  (should (equal (crate-tree-test--row-names '(:focus "net"))
+                 '("harness" "api" "net" "connect" "handshake"
+                   "Socket" "open"))))
+
+(ert-deftest crate-tree-rows-sort-name ()
+  "A name sort orders every sibling list, parents first."
+  (let ((names (crate-tree-test--row-names '(:sort name))))
+    (should (equal (seq-take names 3) '("harness" "Alias" "Color")))
+    (should (equal (seq-drop names (- (length names) 2))
+                   '("root_private" "root_public")))))
+
+(ert-deftest crate-tree-rows-sort-reverse ()
+  "A reversed sort reverses the whole list."
+  (let ((names (crate-tree-test--row-names '(:sort name :reverse t))))
+    (should (equal (seq-take names 3) '("harness" "root_public"
+                                        "root_private")))))
+
+(ert-deftest crate-tree-rows-name-cell-marker ()
+  "A name cell marks a foldable row and counts the children of a folded one."
+  (let ((cell-of (lambda (path)
+                   (aref (list-row-cells (crate-tree-test--row-of path) nil) 0))))
+    (crate-tree-test--with-table nil
+      (let ((cell (funcall cell-of "harness::api")))
+        (should (equal "▾ api" (substring-no-properties cell)))
+        (should (eq 'crate-tree-fold-marker (get-text-property 0 'face cell)))
+        (should-not (get-text-property 2 'face cell))))
+    (crate-tree-test--with-table
+        (list :folded (crate-tree-test--folded "harness::api"))
+      (let ((cell (funcall cell-of "harness::api")))
+        (should (equal "▸ api (3)" (substring-no-properties cell)))
+        (should (eq 'crate-tree-count (get-text-property 5 'face cell)))))
+    (crate-tree-test--with-table nil
+      (should (equal "  connect"
+                     (substring-no-properties
+                      (funcall cell-of "harness::api::net::connect")))))))
+
+;;; Mode
+
+(defmacro crate-tree-test--with-buffer (&rest body)
+  "Run BODY in a `crate-tree-mode' buffer of the fixture crate."
+  (declare (indent 0) (debug t))
+  `(crate-tree-test--with-table nil ,@body))
+
 (defun crate-tree-test--row-ids ()
   "Return the ids of the printed rows, in print order."
-  (mapcar #'car tabulated-list-entries))
+  (mapcar (lambda (pair) (list-row-key (car pair)))
+          (crate-tree-test--visible)))
 
 (defun crate-tree-test--goto (path)
   "Move point to the row of PATH."
@@ -407,7 +465,7 @@ fixture crate derives nothing, so this document stands in."
   "The header line holds the column titles, without a summary."
   (crate-tree-test--with-buffer
     (should (equal (mapcar #'car (append tabulated-list-format nil))
-                   '("Kind" "Name" "Vis" "Location" "Docs")))
+                   '("Name" "Kind" "Vis" "Location" "Docs")))
     (should header-line-format)
     ;; The line carries no row count, filter or sort note of its own.
     (should-not (string-match-p
@@ -419,9 +477,9 @@ fixture crate derives nothing, so this document stands in."
   "One entry per row, keyed by item path."
   (crate-tree-test--with-buffer
     (should (equal (crate-tree-test--row-ids)
-                   (mapcar (lambda (row)
-                             (crate-tree-item-path (car row)))
-                           (crate-tree--rows root nil))))
+                   (mapcar (lambda (pair)
+                             (list-row-key (car pair)))
+                           (crate-tree-test--visible))))
     (should (equal (car (crate-tree-test--row-ids)) "harness"))))
 
 (ert-deftest crate-tree-mode-columns ()
@@ -429,7 +487,7 @@ fixture crate derives nothing, so this document stands in."
   (crate-tree-test--with-buffer
     (goto-char (point-min))
     (forward-line 1)
-    (should (looking-at-p "[[:space:]]*mod[[:space:]]+▾ api"))
+    (should (looking-at-p "[[:space:]]*▾ api[[:space:]]+mod"))
     (let ((line (buffer-substring-no-properties
                  (line-beginning-position) (line-end-position))))
       (should (string-match-p "pub" line))
@@ -480,11 +538,54 @@ fixture crate derives nothing, so this document stands in."
   (crate-tree-test--with-buffer
     (crate-tree-test--goto "harness::api")
     (crate-tree-toggle)
+    (should (gethash "harness::api" crate-tree--folded))
     (let ((ids (crate-tree-test--row-ids)))
       (should (member "harness::api" ids))
-      (should-not (member "harness::api::net" ids)))
-    (should (string-match-p "(3)" (buffer-substring-no-properties
-                                   (point-min) (point-max))))))
+      (should-not (member "harness::api::net" ids)))))
+
+(ert-deftest crate-tree-mode-fold-survives-a-filter ()
+  "A rebuilt row list keeps the fold of a row that stays."
+  (crate-tree-test--with-buffer
+    (crate-tree-test--goto "harness::api")
+    (crate-tree-toggle)
+    (crate-tree-focus "api")
+    (crate-tree-reset-filters)
+    (should (gethash "harness::api" crate-tree--folded))
+    (should-not (member "harness::api::net" (crate-tree-test--row-ids)))))
+
+(ert-deftest crate-tree-mode-fold-at-the-depth-limit ()
+  "A fold at the depth limit toggles the fold set without an error."
+  (crate-tree-test--with-buffer
+    (crate-tree-set-depth 2)
+    (crate-tree-test--goto "harness::api")
+    (crate-tree-toggle)
+    (should (gethash "harness::api" crate-tree--folded))
+    (crate-tree-test--goto "harness::api")
+    (crate-tree-toggle)
+    (should-not (gethash "harness::api" crate-tree--folded))
+    (crate-tree-set-depth 9)
+    (should (member "harness::api::net" (crate-tree-test--row-ids)))))
+
+(ert-deftest crate-tree-mode-fold-by-the-base-is-kept ()
+  "A collapse that `list-mode' made alone survives the next rebuild."
+  (crate-tree-test--with-buffer
+    (crate-tree-test--goto "harness::api")
+    (list-mode-toggle-row)
+    (should-not (gethash "harness::api" crate-tree--folded))
+    (crate-tree-reset-filters)
+    (should (gethash "harness::api" crate-tree--folded))
+    (should-not (member "harness::api::net" (crate-tree-test--row-ids)))))
+
+(ert-deftest crate-tree-mode-unfold-by-the-base-is-kept ()
+  "An expand that `list-mode' made alone survives the next rebuild."
+  (crate-tree-test--with-buffer
+    (crate-tree-test--goto "harness::api")
+    (crate-tree-toggle)
+    (crate-tree-test--goto "harness::api")
+    (list-mode-expand-row)
+    (crate-tree-reset-filters)
+    (should-not (gethash "harness::api" crate-tree--folded))
+    (should (member "harness::api::net" (crate-tree-test--row-ids)))))
 
 (ert-deftest crate-tree-mode-toggle-unfolds ()
   "A second `TAB' shows the children again."
@@ -500,33 +601,33 @@ fixture crate derives nothing, so this document stands in."
   (crate-tree-test--with-buffer
     (crate-tree-test--goto "harness::Half")
     (let ((id (tabulated-list-get-id)))
-      (puthash "harness::api" t crate-tree--folded)
-      (crate-tree--reprint)
+      (crate-tree-test--goto "harness::api")
+      (crate-tree-toggle)
+      (crate-tree-test--goto "harness::Half")
       (should (equal (tabulated-list-get-id) id)))))
 
 (ert-deftest crate-tree-mode-depth ()
   "The depth keys cut the rows below the depth."
   (crate-tree-test--with-buffer
     (crate-tree-set-depth 2)
-    (should (= (length tabulated-list-entries) 10))
+    (should (= (length (crate-tree-test--row-ids)) 10))
     (crate-tree-set-depth 9)
-    (should (equal (crate-tree-test--row-ids)
-                   (mapcar (lambda (row) (crate-tree-item-path (car row)))
-                           (crate-tree--rows root nil))))))
+    (should (member "harness::api::net::connect"
+                    (crate-tree-test--row-ids)))))
 
 (ert-deftest crate-tree-mode-sort-cycle ()
   "The sort command cycles through the four keys."
   (crate-tree-test--with-buffer
-    (should (eq crate-tree--sort 'source))
+    (should-not (list-mode-sort-key))
     (crate-tree-sort)
-    (should (eq crate-tree--sort 'name))
+    (should (equal (list-mode-sort-key) '("Name")))
     (should (equal (nth 1 (crate-tree-test--row-ids)) "harness::Alias"))
     (crate-tree-sort)
-    (should (eq crate-tree--sort 'kind))
+    (should (equal (car (list-mode-sort-key)) "Kind"))
     (crate-tree-sort)
-    (should (eq crate-tree--sort 'visibility))
+    (should (equal (car (list-mode-sort-key)) "Vis"))
     (crate-tree-sort)
-    (should (eq crate-tree--sort 'source))))
+    (should-not (list-mode-sort-key))))
 
 (ert-deftest crate-tree-mode-reverse-sort ()
   "The reverse command turns the sibling order around."
@@ -610,6 +711,17 @@ fixture crate derives nothing, so this document stands in."
   (crate-tree-test--with-buffer
     (crate-tree-test--goto "harness::Half::fetch")
     (should-error (crate-tree-visit) :type 'user-error)))
+
+(ert-deftest crate-tree-mode-base-visit ()
+  "The inherited visit command reaches `list-row-visit'."
+  (crate-tree-test--with-buffer
+    (let (opened)
+      (setq-local crate-tree--directory "/tmp/crate-tree-test/")
+      (cl-letf (((symbol-function 'find-file)
+                 (lambda (file) (setq opened file))))
+        (crate-tree-test--goto "harness::api")
+        (list-mode-visit-row))
+      (should (equal opened "/tmp/crate-tree-test/src/api.rs")))))
 
 (ert-deftest crate-tree-mode-visit-source ()
   "The visit command opens the span of the row."
@@ -707,6 +819,17 @@ fixture crate derives nothing, so this document stands in."
     (should (string-match-p "No rustdoc JSON: cargo"
                             (buffer-substring-no-properties
                              (point-min) (point-max))))))
+
+(ert-deftest crate-tree-mode-status-keeps-the-whole-reason ()
+  "The row of a failed build keeps its reason in `help-echo'."
+  (with-temp-buffer
+    (crate-tree-mode)
+    (setq crate-tree--status "a reason that no fitted column shows whole")
+    (crate-tree--reprint)
+    (goto-char (point-min))
+    (should (equal (get-text-property (point) 'help-echo)
+                   (concat "No rustdoc JSON: a reason that"
+                           " no fitted column shows whole")))))
 
 (ert-deftest crate-tree-open-names-why-a-crate-build-cannot-start ()
   "A database crate without a document names the reason.
@@ -1191,8 +1314,8 @@ library."
           (progn
             (crate-tree--open "my-crate" "/tmp/mycrate/")
             (with-current-buffer displayed
-              (puthash "harness::api" t crate-tree--folded)
-              (crate-tree--reprint))
+              (crate-tree-test--goto "harness::api")
+              (crate-tree-toggle))
             (crate-tree--open "my-crate" "/tmp/mycrate/")
             (with-current-buffer displayed
               (should (gethash "harness::api" crate-tree--folded))
@@ -1310,9 +1433,9 @@ PROPS are (SYMBOL . VALUE) conses, the shape that
     (setq-local crate-tree--public-only t)
     (setq-local crate-tree--focus "api")
     (setq-local crate-tree--max-depth 1)
-    (setq-local crate-tree--sort 'name)
+    (list-mode-set-sort "Name")
     (setq-local crate-tree--reverse t)
-    (crate-tree--reprint)
+    (crate-tree--reprint t)
     (crate-tree-test--goto "harness::api")
     (let ((record (crate-tree--bookmark-make-record)))
       (should (equal (car record) "Crate tree: harness"))
@@ -1325,7 +1448,7 @@ PROPS are (SYMBOL . VALUE) conses, the shape that
       (should (bookmark-prop-get record 'public))
       (should (equal (bookmark-prop-get record 'focus) "api"))
       (should (equal (bookmark-prop-get record 'depth) 1))
-      (should (eq (bookmark-prop-get record 'sort) 'name))
+      (should (equal (bookmark-prop-get record 'sort) '("Name")))
       (should (bookmark-prop-get record 'reverse))
       (should (equal (bookmark-prop-get record 'row) "harness::api")))))
 
@@ -1352,8 +1475,7 @@ PROPS are (SYMBOL . VALUE) conses, the shape that
                    (public . t)
                    (focus . "api")
                    (depth . 1)
-                   (sort . name)
-                   (reverse . t)
+                   (sort . ("Name" . nil))
                    (row . "harness::api")))))
     (cl-letf (((symbol-function 'crate-doc--json)
                (lambda (_name) (crate-tree-test--json)))
@@ -1369,8 +1491,8 @@ PROPS are (SYMBOL . VALUE) conses, the shape that
               (should (equal crate-tree--kinds '(module)))
               (should (equal crate-tree--focus "api"))
               (should (equal crate-tree--max-depth 1))
-              (should (eq crate-tree--sort 'name))
-              (should crate-tree--reverse)
+              (should (equal (list-mode-sort-key) '("Name")))
+              (should-not crate-tree--reverse)
               (should (gethash "harness::api" crate-tree--folded))
               (should (equal (tabulated-list-get-id) "harness::api"))))
         (when (buffer-live-p displayed)

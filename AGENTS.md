@@ -12,10 +12,10 @@ and every key binding.
 ## Layout
 
 - `crate.el`: database access, crate records, detail buffer, browse table, links, Embark targets.
-- `crate-tree.el`: rustdoc JSON parser, item table, local and database builds.
+- `crate-tree.el`: rustdoc JSON parser, item table on `list-mode`, local and database builds.
 - `ol-crate.el`: the `crate:` Org link type, loaded on demand.
 - `evil-crate.el`: optional Evil key layer.
-- `flake.nix`: the house Emacs flake part (`pkgs.emacsPackages.melpaBuild`) plus this repository's own pieces: the fixture database, the three rustdoc builds, the screenshot and the two rustdoc checks.
+- `flake.nix`: the house Emacs flake part (`pkgs.emacsPackages.melpaBuild`) plus this repository's own pieces: the fixture database, the three rustdoc builds, the screenshot, the two rustdoc checks and the `github:nagy/emacs-list-mode` input.
 - `nix/`: fixture database (`test-crates-db.nix`), the three rustdoc builds (`crate-doc.nix`, `harness-doc.nix`, `tree-doc.nix`), screenshot.
 - `test/`: one suite per source unit, plus `crate-test-helper.el` for shared fixtures.
 - `test/fixtures/harness/`: dependency-free crate for the parser and the `cargo-modules` parity test.
@@ -33,8 +33,9 @@ and every key binding.
 
 Data flow: one SQLite row or one `cargo metadata` package builds one
 `crate-data` hash table, and the section inserters render it as a
-`magit-section` tree. The tree mode walks the same rustdoc document into
-one `crate-tree-item` struct per item.
+`magit-section` tree. The tree parser turns the same rustdoc document
+into one `crate-tree-item` struct per item, and a `crate-tree-row` wraps
+each item for the item table.
 
 ### Data sources
 
@@ -88,8 +89,17 @@ build that a cache refresh made stale.
 `crate-mode` derives from `magit-section-mode`, and
 `crate-detail-sections-hook` holds the section list. `crate--render`
 records the line of point and restores it after the erase.
-`crate-tree-mode` derives from `tabulated-list-mode`, one buffer for one
-table, and a row id holds the item path, so a fold survives a reprint.
+`crate-tree-mode` derives from `list-mode`, one buffer for one table.
+A `crate-tree-row` includes `list-row` and answers `list-row-cells`,
+`list-row-children` and `list-row-cell-faces`; the base owns the walk,
+the sibling sort, the column fit and the expansion memory. The row key
+is the item path, so a fold and point survive a reprint. A name cell
+builds its fold marker and child count with `list-cell`, so a run keeps
+its face while the column or row face paints the name alone.
+`crate-tree--folded` stays the one view state that the mode owns, and
+every fold command writes it before it calls `list-mode-collapse-row`
+or `list-mode-expand-row`, so a rebuild reopens exactly the rows that
+the set leaves open.
 
 ### Optional layers
 
@@ -103,6 +113,8 @@ block, and each such file guards the names that it borrows.
 - Run `nix flake check` before you report work as done.
 - `evil-crate.el` must not require `crate.el`. When Evil loads first, that require signals "Recursive `require'".
 - `crate-detail-sections-hook` is the one extension point for the section list. Do not add a second defcustom.
+- Let `list-mode` own the item table. A second tree walk, a `tabulated-list-format` or a width computation in `crate-tree.el` duplicates the base and drifts from it.
+- A fold writes `crate-tree--folded` and then calls `list-mode-collapse-row` or `list-mode-expand-row`. The base keeps its own expansion memory, so a bare `puthash` leaves it ahead and the next rebuild reopens the row.
 - Keep `magit-section-inhibit-markers` at t. A marker per section end makes a render quadratic in the module tree.
 - Call `crate--crate` unless the view spans every crate. One row costs one hash table, the full dump costs 358 423 of them.
 - Keep `crate--canonical-name` as the single lookup form, and ask for both spellings when a name mixes separators.
@@ -141,6 +153,7 @@ block, and each such file guards the names that it borrows.
 |---|---|---|
 | Emacs 31.1 | required | `incf`, plus `json-parse-buffer`, `with-memoization`, `string-replace`, `cl-labels` |
 | magit-section | required | folds, highlights, section motions |
+| list-mode | required | the item table: rows, tree walk, sibling sort, column fit |
 | bookmark | required | built-in, crate and tree bookmarks |
 | goto-addr | required | links the URLs of a detail buffer |
 | cargo | optional | `cargo metadata` for a local crate, `cargo doc` for its tree |
@@ -153,9 +166,9 @@ block, and each such file guards the names that it borrows.
 | tired | optional | shortens a printed path |
 | buffer-url | optional | shortens a printed URL |
 
-`packageRequires` names `magit-section` alone. An optional package
-reaches the load path of the dev shell and of the test run, never of the
-build.
+`packageRequires` names `magit-section` and the `list-mode` flake
+input. An optional package reaches the load path of the dev shell and
+of the test run, never of the build.
 
 ## Workflow
 

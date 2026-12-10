@@ -22,7 +22,7 @@
 ;; Version: 0.1.0
 ;; Keywords: tools
 ;; URL: https://github.com/nagy/crate.el
-;; Package-Requires: ((emacs "31.1") (magit-section "3.0.0"))
+;; Package-Requires: ((emacs "31.1") (magit-section "3.0.0") (list-mode "0.1.0"))
 
 ;;; Commentary:
 

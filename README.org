@@ -173,15 +173,21 @@ database, and =M-x crate-tree-directory= shows the structure of a
 local crate.  In a detail buffer, =S= or the =Structure= button opens
 the same table, and =S= on a browse row opens the tree of that row.
 
-The table holds one row per item: kind, name, visibility, file and
-line, and the first sentence of the doc comment.  =TAB= folds a row,
-the keys =1= to =9= set the depth, =s= cycles the sibling order
+The table holds one row per item: name, kind, visibility, file and
+line, and the first sentence of the doc comment.  The table derives
+from =list-mode=, so the columns fit the window, a click on a header
+sorts that column, and ={=/=}= resize one by hand.  =TAB= folds a row,
+and a row that holds children shows =▾= open and =▸= folded, with the
+count of the children that a fold hides.  The keys =1= to =9= set the
+depth, =s= cycles the sibling order
 (source, name, kind, visibility), and =S= reverses it.  The =f=
 prefix filters: =f p= shows public items only, =f k= chooses the item
 kinds, =f f= keeps the subtree that a regexp matches, and =f r= drops
-every filter.  =RET= opens the source of a local crate, =C-c C-o=
-opens the docs.rs page, =y= copies the item path, =w= copies a
-=Cargo.toml= line, and =g= rebuilds the document.
+every filter.  A filter keeps the ancestor of a match as context, so
+a public item under a private module still shows its module.  =RET=
+opens the source of a local crate, =C-c C-o= opens the docs.rs page,
+=y= copies the item path, =w= copies a =Cargo.toml= line, and =g=
+rebuilds the document.
 
 The file cell shows the base name alone.  It keeps the whole name in a
 text property, so =thing-at-point= and Embark still reach the file of
@@ -224,7 +230,7 @@ The flake builds the package and runs every check:
 
 #+begin_src sh
   nix build        # the package at result/
-  nix flake check  # build, both ERT suites and the lint gate
+  nix flake check  # build, the ERT suites and the lint gate
 #+end_src
 
 The ERT suites live in =test/=, one file per source unit, named

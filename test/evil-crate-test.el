@@ -295,6 +295,8 @@ VISUAL selects a visual line state instead of the normal state."
     (should (eq (key-binding (kbd "TAB")) #'crate-tree-toggle))
     (should (eq (key-binding (kbd "s")) #'crate-tree-sort))
     (should (eq (key-binding (kbd "S")) #'crate-tree-reverse-sort))
+    (should (eq (key-binding (kbd "{")) #'list-mode-narrow-column))
+    (should (eq (key-binding (kbd "}")) #'list-mode-widen-column))
     (should (eq (key-binding (kbd "y")) #'crate-tree-copy-path))
     (should (eq (key-binding (kbd "w")) #'crate-tree-copy-dependency))
     (should (eq (key-binding (kbd "RET")) #'crate-tree-visit))

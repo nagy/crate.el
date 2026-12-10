@@ -28,6 +28,13 @@
 ;; Item paths name a row and never change across a render, so a fold
 ;; keyed by a path survives a refresh.
 ;;
+;; The table derives from `list-mode': one `crate-tree-row' wraps one
+;; parsed item and answers the row generics, and the library owns the
+;; walk, the sibling sort, the column fitting and the expansion state.
+;; `crate-tree--folded' stays the one view state that the mode owns,
+;; because a rebuild builds the rows again and the library remembers
+;; expansion by key path alone.
+;;
 ;; The parser keeps source order.  `crate-tree--structure-text' sorts
 ;; each sibling list by name and prints the `cargo-modules' format, so
 ;; a test compares the two tools line by line.
@@ -35,11 +42,13 @@
 ;;; Code:
 
 (require 'cl-lib)
-(require 'tabulated-list)
+(require 'seq)
 (require 'thingatpt)
+(require 'list-mode)
 (require 'crate)
 
 (declare-function browse-url "browse-url" (url &rest args))
+(declare-function list-mode-evil-mode "list-mode-evil" (&optional arg))
 
 ;;; Items
 
@@ -326,6 +335,45 @@ names no impl method and no trait member."
                         (root-name (gethash "name" root)))
               (walk root (list root-name) "" nil t nil))))))))
 
+;;; Buffer state
+
+(defvar-local crate-tree--root nil
+  "Root item of the tree that the buffer shows.")
+
+(defvar-local crate-tree--name nil
+  "Name of the crate that the buffer shows.")
+
+(defvar-local crate-tree--directory nil
+  "Directory of the crate source, or nil for a crate with no source.")
+
+(defvar-local crate-tree--folded nil
+  "Hash set of the item paths that are folded.")
+
+(defvar-local crate-tree--kinds nil
+  "Item kinds that the table shows.")
+
+(defvar-local crate-tree--public-only nil
+  "When non-nil, the table shows only items of public visibility.")
+
+(defvar-local crate-tree--focus nil
+  "Regexp that keeps the matching subtree, or nil for no focus.")
+
+(defvar-local crate-tree--max-depth nil
+  "Deepest row that the table shows, or nil for every depth.")
+
+(defvar-local crate-tree--reverse nil
+  "When non-nil, the table reverses each sibling list in source order.
+A column sort takes its direction from `list-mode-set-sort', so this
+flag decides the order only while no column sorts.")
+
+(defvar-local crate-tree--keep-cache nil
+  "Hash table of the filter answers of one print.")
+
+(defvar-local crate-tree--pending-row nil
+  "Path that the next print puts point on, or nil.
+A bookmark jump sets it, because a build that still runs leaves no
+row to move to at once.")
+
 ;;; Rows
 
 (defconst crate-tree--default-kinds
@@ -333,86 +381,209 @@ names no impl method and no trait member."
   "Kinds that a tree shows before a filter command runs.
 The set matches what `cargo-modules structure' prints.")
 
-(defun crate-tree--sort-value (item key)
-  "Return the value of ITEM that sort KEY compares."
-  (pcase key
-    ('kind (crate-tree-item-kind-word item))
-    ('visibility (crate-tree-item-vis-word item))
-    (_ (or (crate-tree-item-name item) ""))))
+(cl-defstruct (crate-tree-row (:include list-row)
+                              (:constructor crate-tree-row--create))
+  "Row that prints one item of the crate structure.
+ITEM is the parsed item, INSIDE is non-nil when the item or an
+ancestor matches `crate-tree--focus', which shows the whole subtree
+below the match whatever its kind and visibility, and DEPTH is the
+number of rows above it."
+  item
+  inside
+  depth)
 
-(defun crate-tree--sort-children (items state)
-  "Return ITEMS in the sibling order that STATE asks for.
-The source order stands unless STATE names another sort key.  A
-reversed order reverses the whole list, not one key."
-  (let ((key (plist-get state :sort))
-        (reverse (plist-get state :reverse)))
-    (if (or (null key) (eq key 'source))
-        (let ((source (copy-sequence items)))
-          (if reverse (nreverse source) source))
-      (let ((sorted
-             (sort (copy-sequence items)
-                   (lambda (first second)
-                     (let ((left (crate-tree--sort-value first key))
-                           (right (crate-tree--sort-value second key)))
-                       (if (equal left right)
-                           (string< (or (crate-tree-item-name first) "")
-                                    (or (crate-tree-item-name second) ""))
-                         (string< left right)))))))
-        (if reverse (nreverse sorted) sorted)))))
+(cl-defstruct (crate-tree-status-row
+               (:include list-row)
+               (:constructor crate-tree-status-row--create))
+  "Row that names why the table holds no item.
+MESSAGE is the line that `crate-tree--status-message' answers."
+  message)
 
-(defun crate-tree--focus-keep-p (item focus cache)
-  "Return non-nil when ITEM or a descendant matches FOCUS.
-CACHE memoizes the answer by item path, so one pass costs one match
-per item."
-  (let* ((path (crate-tree-item-path item))
-         (cached (gethash path cache :unset)))
+(defun crate-tree--folded-p (item)
+  "Return non-nil when ITEM is folded."
+  (declare (side-effect-free t))
+  (and crate-tree--folded
+       (gethash (crate-tree-item-path item) crate-tree--folded)))
+
+(defun crate-tree--focus-match-p (item)
+  "Return non-nil when the path of ITEM matches `crate-tree--focus'."
+  (declare (side-effect-free t))
+  (and crate-tree--focus
+       (string-match-p crate-tree--focus (crate-tree-item-path item))))
+
+(defun crate-tree--item-pass-p (item)
+  "Return non-nil when ITEM passes the kind and visibility filters."
+  (declare (side-effect-free t))
+  (and (memq (crate-tree-item-kind item) crate-tree--kinds)
+       (or (not crate-tree--public-only)
+           (equal (crate-tree-item-vis-word item) "pub"))))
+
+(defun crate-tree--memo (key function)
+  "Return the answer of KEY, which FUNCTION computes once per print."
+  (let ((cached (gethash key crate-tree--keep-cache :unset)))
     (if (not (eq cached :unset))
         cached
-      (let ((keep (or (string-match-p focus path)
-                      (seq-some (lambda (child)
-                                  (crate-tree--focus-keep-p child focus cache))
-                                (crate-tree-item-children item)))))
-        (puthash path keep cache)
-        keep))))
+      (let ((answer (funcall function)))
+        (puthash key answer crate-tree--keep-cache)
+        answer))))
 
-(defun crate-tree--rows (root state)
-  "Return ROOT flattened into the (ITEM . DEPTH) rows that STATE shows.
-STATE is a plist.  `:folded' holds a hash set of folded paths, `:kinds'
-holds a list of shown kinds, and `:public-only', `:focus',
-`:max-depth', `:sort' and `:reverse' follow.  ROOT always shows, and
-a folded item keeps its own row and drops its children."
-  (declare (side-effect-free t))
-  (let ((folded (plist-get state :folded))
-        (kinds (if (plist-member state :kinds)
-                   (plist-get state :kinds)
-                 crate-tree--default-kinds))
-        (public-only (plist-get state :public-only))
-        (focus (plist-get state :focus))
-        (max-depth (plist-get state :max-depth))
-        (focus-cache (make-hash-table :test #'equal)))
-    (cl-labels
-        ((shown-p (item inside)
-           (or inside
-               (and (memq (crate-tree-item-kind item) kinds)
-                    (or (not public-only)
-                        (equal (crate-tree-item-vis-word item) "pub"))
-                    (or (null focus)
-                        (crate-tree--focus-keep-p item focus focus-cache)))))
-         (walk (item depth inside)
-           (when (or (= depth 0) (shown-p item inside))
-             (let ((inside (or inside
-                               (and focus
-                                    (string-match-p
-                                     focus (crate-tree-item-path item))))))
-               (cons (cons item depth)
-                     (when (and (not (and folded
-                                          (gethash (crate-tree-item-path item)
-                                                   folded)))
-                                (or (null max-depth) (< depth max-depth)))
-                       (mapcan (lambda (child) (walk child (1+ depth) inside))
-                               (crate-tree--sort-children
-                                (crate-tree-item-children item) state))))))))
-      (walk root 0 nil))))
+(defun crate-tree--subtree-pass-p (item)
+  "Return non-nil when ITEM or a descendant passes the item filters."
+  (crate-tree--memo
+   (list 'pass (crate-tree-item-path item))
+   (lambda ()
+     (or (crate-tree--item-pass-p item)
+         (seq-some #'crate-tree--subtree-pass-p
+                   (crate-tree-item-children item))))))
+
+(defun crate-tree--focus-keep-p (item)
+  "Return non-nil when ITEM or a descendant matches the focus."
+  (crate-tree--memo
+   (list 'focus (crate-tree-item-path item))
+   (lambda ()
+     (or (crate-tree--focus-match-p item)
+         (seq-some #'crate-tree--focus-keep-p
+                   (crate-tree-item-children item))))))
+
+(defun crate-tree--keep-p (item inside)
+  "Return non-nil when ITEM shows below INSIDE.
+INSIDE is non-nil when an ancestor matches the focus, which shows the
+whole subtree below it.  Otherwise ITEM shows when it or a descendant
+passes the item filters, and the focus, if one is set, matches it or
+a descendant.  A match keeps its ancestors as context, and the answers
+cache for one print."
+  (or inside
+      (and (crate-tree--subtree-pass-p item)
+           (or (null crate-tree--focus)
+               (crate-tree--focus-keep-p item)))))
+
+(defun crate-tree--row (item inside depth)
+  "Return the table row of ITEM.
+INSIDE is non-nil when an ancestor of ITEM matches the focus, and
+DEPTH is the number of rows above the item.  A row starts expanded
+unless `crate-tree--folded' holds it, and a leaf starts collapsed so
+that the walk never asks a leaf for children."
+  (crate-tree-row--create
+   :key (crate-tree-item-path item)
+   :expandable (and (crate-tree-item-children item) t)
+   :expanded (and (crate-tree-item-children item)
+                  (not (crate-tree--folded-p item)))
+   :item item
+   :inside (or inside (crate-tree--focus-match-p item))
+   :depth depth))
+
+(defun crate-tree--child-rows (row)
+  "Return the rows that ROW shows below it.
+A row at `crate-tree--max-depth' shows no child, an item whose
+subtree holds a match keeps its place, and a reversed source order
+flips the sibling list."
+  (let ((depth (crate-tree-row-depth row)))
+    (when (or (null crate-tree--max-depth)
+              (< depth crate-tree--max-depth))
+      (let ((inside (crate-tree-row-inside row))
+            children)
+        (dolist (child (crate-tree-item-children (crate-tree-row-item row)))
+          (when (crate-tree--keep-p child inside)
+            (push (crate-tree--row child inside (1+ depth)) children)))
+        (setq children (nreverse children))
+        (if (and crate-tree--reverse (null (list-mode-sort-key)))
+            (nreverse children)
+          children)))))
+
+(defun crate-tree--reconcile-folds ()
+  "Make `crate-tree--folded' agree with the rows of the last print.
+A fold command of `list-mode' that this mode did not invoke, such as
+the context menu or `list-mode-expand-all', changes the row state
+alone, so the mode reads it back before a rebuild drops the rows.  A
+row that the base demoted, because the depth limit or a filter hid
+its children, keeps the fold that the user chose."
+  (cl-labels
+      ((walk (rows)
+         (dolist (row rows)
+           (when (crate-tree-row-p row)
+             (let ((item (crate-tree-row-item row)))
+               (when (and (crate-tree-item-children item)
+                          (list-row-expandable row))
+                 (let ((path (crate-tree-item-path item)))
+                   (if (list-row-expanded row)
+                       (remhash path crate-tree--folded)
+                     (puthash path t crate-tree--folded)))))
+             (when (consp (list-row-child-rows row))
+               (walk (list-row-child-rows row)))))))
+    (walk list-mode-rows)))
+
+(defun crate-tree--top-row ()
+  "Return the one top-level row of the table."
+  (if crate-tree--root
+      (crate-tree--row crate-tree--root nil 0)
+    (crate-tree-status-row--create
+     :key :status
+     :message (crate-tree--status-message))))
+
+(defun crate-tree--row-item-name (row)
+  "Return the name of ROW, or an empty string."
+  (declare (pure t) (side-effect-free t))
+  (or (crate-tree-item-name (crate-tree-row-item row)) ""))
+
+(defun crate-tree--sort-name-less-p (left right)
+  "Return non-nil when the name of LEFT sorts before the name of RIGHT."
+  (declare (pure t) (side-effect-free t))
+  (string< (crate-tree--row-item-name left)
+           (crate-tree--row-item-name right)))
+
+(defun crate-tree--sort-kind-less-p (left right)
+  "Return non-nil when the kind of LEFT sorts before the kind of RIGHT."
+  (declare (pure t) (side-effect-free t))
+  (string< (crate-tree-item-kind-word (crate-tree-row-item left))
+           (crate-tree-item-kind-word (crate-tree-row-item right))))
+
+(defun crate-tree--sort-visibility-less-p (left right)
+  "Return non-nil when the visibility of LEFT sorts before RIGHT."
+  (declare (pure t) (side-effect-free t))
+  (string< (crate-tree-item-vis-word (crate-tree-row-item left))
+           (crate-tree-item-vis-word (crate-tree-row-item right))))
+
+(cl-defmethod list-row-key ((row crate-tree-row))
+  "Return the item path of ROW."
+  (crate-tree-item-path (crate-tree-row-item row)))
+
+(cl-defmethod list-row-children ((row crate-tree-row))
+  "Return the child rows of ROW that the filters show."
+  (crate-tree--child-rows row))
+
+(cl-defmethod list-row-visit ((row crate-tree-row))
+  "Open the source of ROW."
+  (crate-tree--visit-item (crate-tree-row-item row)))
+
+(cl-defmethod list-row-cells ((row crate-tree-row) _columns)
+  "Return the cells of ROW: name, kind, visibility, location and docs."
+  (let ((item (crate-tree-row-item row)))
+    (vector (crate-tree--name-cell item (list-row-expanded row))
+            (crate-tree-item-kind-word item)
+            (crate-tree-item-vis-word item)
+            (crate-tree--location-cell item)
+            (or (crate-tree-item-docs item) ""))))
+
+(cl-defmethod list-row-cell-faces ((row crate-tree-row))
+  "Paint the name of the module ROW in `crate-tree-module-name'."
+  (when (eq (crate-tree-item-kind (crate-tree-row-item row)) 'module)
+    '(("Name" . crate-tree-module-name))))
+
+(cl-defmethod list-row-cells ((row crate-tree-status-row) _columns)
+  "Return the message of ROW in the name column.
+A fitted Name column cuts a long reason, so the cell keeps the whole
+line as `help-echo'."
+  (let ((message (crate-tree-status-row-message row)))
+    (vector (propertize message 'help-echo message))))
+
+(cl-defmethod list-row-cell-faces ((row crate-tree-status-row))
+  "Paint the message of ROW in `shadow'."
+  (ignore row)
+  '(("Name" . shadow)))
+
+(cl-defmethod list-row-visit ((row crate-tree-status-row))
+  "Report that ROW names no item to visit."
+  (user-error "%s" (crate-tree-status-row-message row)))
 
 ;;; The `cargo-modules structure' format
 
@@ -463,6 +634,16 @@ The sort is stable, so two items of one name keep source order."
 
 ;;; Faces
 
+(defface crate-tree-fold-marker
+  '((t :inherit shadow))
+  "Face for the fold marker of a row that holds children."
+  :group 'crate)
+
+(defface crate-tree-count
+  '((t :inherit shadow))
+  "Face for the count of a folded row."
+  :group 'crate)
+
 (defface crate-tree-kind
   '((t :inherit font-lock-keyword-face))
   "Face for the kind word of a tree row."
@@ -488,16 +669,6 @@ The sort is stable, so two items of one name keep source order."
   "Face for the doc summary of a tree row."
   :group 'crate)
 
-(defface crate-tree-fold-marker
-  '((t :inherit shadow))
-  "Face for the fold marker of a row that holds children."
-  :group 'crate)
-
-(defface crate-tree-count
-  '((t :inherit shadow))
-  "Face for the count of a folded row."
-  :group 'crate)
-
 ;;; Mode
 
 (defconst crate-tree--all-kinds
@@ -506,47 +677,6 @@ The sort is stable, so two items of one name keep source order."
   "Every item kind that the parser emits.
 The kind filter offers this list, and `crate-tree--default-kinds'
 names the subset that a fresh table shows.")
-
-(defvar-local crate-tree--root nil
-  "Root item of the tree that the buffer shows.")
-
-(defvar-local crate-tree--name nil
-  "Name of the crate that the buffer shows.")
-
-(defvar-local crate-tree--directory nil
-  "Directory of the crate source, or nil for a crate with no source.")
-
-(defvar-local crate-tree--folded nil
-  "Hash set of the item paths that are folded.")
-
-(defvar-local crate-tree--kinds nil
-  "Item kinds that the table shows.")
-
-(defvar-local crate-tree--public-only nil
-  "When non-nil, the table shows only items of public visibility.")
-
-(defvar-local crate-tree--focus nil
-  "Regexp that keeps the matching subtree, or nil for no focus.")
-
-(defvar-local crate-tree--max-depth nil
-  "Deepest row that the table shows, or nil for every depth.")
-
-(defvar-local crate-tree--sort nil
-  "Sort key of the sibling lists: `source', `name', `kind' or `visibility'.")
-
-(defvar-local crate-tree--reverse nil
-  "When non-nil, the table reverses each sibling list.")
-
-(defvar-local crate-tree--rows nil
-  "Rows of the last print, as (ITEM . DEPTH) conses.")
-
-(defvar-local crate-tree--items nil
-  "Hash table from an item path to the item of the last print.")
-
-(defvar-local crate-tree--pending-row nil
-  "Item path that the next print puts point on, or nil.
-A bookmark jump sets it, because a build that still runs leaves no
-row to move to at once.")
 
 (defun crate-tree--bookmark-make-record ()
   "Return a bookmark record for the current tree buffer.
@@ -565,9 +695,9 @@ the sort and the row at point, so a jump lands on the same view."
       (public . ,crate-tree--public-only)
       (focus . ,crate-tree--focus)
       (depth . ,crate-tree--max-depth)
-      (sort . ,crate-tree--sort)
+      (sort . ,(list-mode-sort-key))
       (reverse . ,crate-tree--reverse)
-      (row . ,(tabulated-list-get-id)))))
+      (row . ,(list-mode-key-at-point)))))
 
 (defvar-keymap crate-tree-filter-map
   :doc "Filter keymap for `crate-tree-mode'."
@@ -578,7 +708,7 @@ the sort and the row at point, so a jump lands on the same view."
 
 (defvar-keymap crate-tree-mode-map
   :doc "Keymap for `crate-tree-mode'."
-  :parent tabulated-list-mode-map
+  :parent list-mode-map
   "TAB" #'crate-tree-toggle
   "<double-mouse-1>" #'crate-tree-mouse-toggle
   "RET" #'crate-tree-visit
@@ -597,8 +727,14 @@ the sort and the row at point, so a jump lands on the same view."
         (interactive)
         (crate-tree-set-depth depth)))))
 
-(define-derived-mode crate-tree-mode tabulated-list-mode "Crate-Tree"
+(define-derived-mode crate-tree-mode list-mode "Crate-Tree"
   "Major mode for the item structure of one Rust crate.
+
+The table prints one row per item: name, kind, visibility, file and
+line, and the first sentence of the doc comment.  The base
+`list-mode' owns the walk, the sibling sort, the column fitting and
+the expansion state, and `crate-tree--folded' decides which rows
+start folded.
 
 \\{crate-tree-mode-map}
 \\<crate-tree-mode-map>
@@ -610,23 +746,31 @@ page, and \\[crate-tree-copy-path] copies its item path."
   :interactive nil
   (setq-local crate-tree--folded (make-hash-table :test #'equal))
   (setq-local crate-tree--kinds crate-tree--default-kinds)
-  (setq-local crate-tree--sort 'source)
-  (setq-local crate-tree--items (make-hash-table :test #'equal))
-  (setq-local tabulated-list-entries nil)
-  (setq-local tabulated-list-padding 0)
-  (setq-local tabulated-list-sort-key nil)
-  (setq-local tabulated-list-format (crate-tree--format nil))
-  (setq-local tabulated-list-printer #'crate-tree--print-entry)
-  (setq-local revert-buffer-function #'crate-tree--revert)
+  (setq-local crate-tree--keep-cache (make-hash-table :test #'equal))
+  (setq-local list-mode-columns
+              (vector (list "Name" 24 #'crate-tree--sort-name-less-p)
+                      (list "Kind" 8 #'crate-tree--sort-kind-less-p
+                            :face 'crate-tree-kind)
+                      (list "Vis" 3 #'crate-tree--sort-visibility-less-p
+                            :face 'crate-tree-visibility)
+                      (list "Location" 14 nil :face 'crate-tree-location)
+                      (list "Docs" 0 nil :face 'crate-tree-docs)))
+  (setq-local list-mode-refresh-function #'crate-tree--refresh)
   (setq-local bookmark-make-record-function
               #'crate-tree--bookmark-make-record)
+  ;; The mode owns the fold state, and the base evil layer binds TAB to
+  ;; `list-mode-toggle-row', which would leave `crate-tree--folded'
+  ;; stale.  `evil-crate.el' binds the tree commands instead.
+  (setq-local list-mode-evil-auto-enable nil)
+  (when (bound-and-true-p list-mode-evil-mode)
+    (list-mode-evil-mode -1))
   ;; A Location cell shows the base name alone, so a text property
   ;; keeps the file that rustdoc wrote.  `thing-at-point' reads that
   ;; property through the provider.
   (setq-local thing-at-point-provider-alist
               (cons '(filename . crate-tree--thing-at-point-file)
                     thing-at-point-provider-alist))
-  (tabulated-list-init-header)
+  (list-mode-init)
   (hl-line-mode 1))
 
 ;;; Commands
@@ -1245,59 +1389,29 @@ start."
 
 ;;; Cells
 
-(defun crate-tree--state ()
-  "Return the row state of the current buffer."
-  (list :folded crate-tree--folded
-        :kinds crate-tree--kinds
-        :public-only crate-tree--public-only
-        :focus crate-tree--focus
-        :max-depth crate-tree--max-depth
-        :sort crate-tree--sort
-        :reverse crate-tree--reverse))
-
-(defun crate-tree--text-width (text)
-  "Return the display width of TEXT."
-  (string-width (substring-no-properties (or text ""))))
-
-(defun crate-tree--folded-p (item)
-  "Return non-nil when ITEM is folded."
-  (and crate-tree--folded (gethash (crate-tree-item-path item)
-                                   crate-tree--folded)))
-
-(defun crate-tree--kind-cell (item)
-  "Return the kind cell of ITEM."
-  (propertize (crate-tree-item-kind-word item) 'face 'crate-tree-kind))
-
-(defun crate-tree--name-cell (item depth)
-  "Return the name cell of ITEM at DEPTH."
+(defun crate-tree--name-cell (item expanded)
+  "Return the name cell of ITEM.
+EXPANDED non-nil prints the open marker.  The marker and the count of
+a folded row name their own face, so `crate-tree-module-name' paints
+the name alone.  The cell carries the item path and the doc summary
+as `help-echo', so a row that a narrow window cuts still names its
+item."
   (let* ((children (length (crate-tree-item-children item)))
-         (folded (crate-tree--folded-p item))
-         (glyph (cond ((zerop children) "  ")
-                      (folded (propertize "▸ " 'face 'crate-tree-fold-marker))
-                      (t (propertize "▾ " 'face 'crate-tree-fold-marker)))))
-    (concat (make-string (* 2 depth) ?\s)
-            (when (and children folded)
-              (propertize glyph
-                          'keymap (let ((map (make-sparse-keymap)))
-                                    (define-key map [mouse-1]
-                                                #'crate-tree-mouse-toggle)
-                                    map)
-                          'mouse-face 'highlight
-                          'help-echo "mouse-1: unfold"))
-            (unless (and children folded) glyph)
-            (propertize (or (crate-tree-item-name item) "")
-                        'face (if (eq (crate-tree-item-kind item) 'module)
-                                  'crate-tree-module-name
-                                'default))
-            (if (and children folded)
-                (propertize (format " (%d)" children)
-                            'face 'crate-tree-count)
-              ""))))
-
-(defun crate-tree--visibility-cell (item)
-  "Return the visibility cell of ITEM."
-  (propertize (crate-tree-item-vis-word item)
-              'face 'crate-tree-visibility))
+         (expandable (> children 0))
+         (folded (and expandable (not expanded)))
+         (cell (list-cell (cond ((not expandable) "  ")
+                                (folded "▸ ")
+                                (t "▾ "))
+                          (and expandable 'crate-tree-fold-marker)
+                          (or (crate-tree-item-name item) "") nil
+                          (if folded (format " (%d)" children) "")
+                          (and folded 'crate-tree-count))))
+    (propertize cell
+                'help-echo
+                (concat (crate-tree-item-path item)
+                        (if-let* ((docs (crate-tree-item-docs item)))
+                            (concat "\n" docs)
+                          "")))))
 
 (defun crate-tree--location-cell (item)
   "Return the location cell of ITEM.
@@ -1308,7 +1422,6 @@ Embark reach the source."
       (propertize (format "%s:%s"
                           (file-name-nondirectory (car span))
                           (cadr span))
-                  'face 'crate-tree-location
                   'crate-file (car span))
     ""))
 
@@ -1322,97 +1435,24 @@ rustdoc wrote, and `crate-tree--source-file' resolves it the way
               (directory crate-tree--directory))
     (crate-tree--source-file directory file)))
 
-(defun crate-tree--docs-cell (item)
-  "Return the doc summary cell of ITEM."
-  (propertize (or (crate-tree-item-docs item) "")
-              'face 'crate-tree-docs))
-
-(defun crate-tree--entry (row)
-  "Return the `tabulated-list' entry for ROW."
-  (let ((item (car row))
-        (depth (cdr row)))
-    (list (crate-tree-item-path item)
-          (vector (crate-tree--kind-cell item)
-                  (crate-tree--name-cell item depth)
-                  (crate-tree--visibility-cell item)
-                  (crate-tree--location-cell item)
-                  (crate-tree--docs-cell item)))))
-
-(defun crate-tree--print-entry (id columns)
-  "Print one table row for ID and COLUMNS, then add its help text."
-  (let ((beg (point)))
-    (tabulated-list-print-entry id columns)
-    (when-let* ((item (and id (gethash id crate-tree--items))))
-      (add-text-properties
-       beg (1- (point))
-       (list 'help-echo
-             (concat (crate-tree-item-path item)
-                     (if-let* ((docs (crate-tree-item-docs item)))
-                         (concat "\n" docs)
-                       "")))))))
-
-;;; Column widths
-
-(defun crate-tree--column-width (rows function minimum)
-  "Return the width of a column of ROWS, computed by FUNCTION.
-MINIMUM wins over a shorter content."
-  (let ((width minimum))
-    (dolist (row rows)
-      (setq width (max width
-                       (crate-tree--text-width (funcall function row)))))
-    width))
-
-(defun crate-tree--name-column-width (rows)
-  "Return the width of the name column for ROWS."
-  (crate-tree--column-width
-   rows (lambda (row) (crate-tree--name-cell (car row) (cdr row))) 20))
-
-(defun crate-tree--window-width ()
-  "Return the width of the window that shows the table."
-  (window-width (or (get-buffer-window (current-buffer))
-                    (selected-window))))
-
-(defun crate-tree--format (rows)
-  "Return `tabulated-list-format' for ROWS.
-The Kind, Vis and Location columns size to their content, the Name
-column takes the longest visible name within the window, and the
-Docs column takes the rest."
-  (let* ((kind (crate-tree--column-width
-                rows (lambda (row) (crate-tree--kind-cell (car row))) 8))
-         (vis (crate-tree--column-width
-               rows (lambda (row) (crate-tree--visibility-cell (car row))) 3))
-         (location (min 24 (crate-tree--column-width
-                            rows (lambda (row)
-                                   (crate-tree--location-cell (car row)))
-                            7)))
-         (fixed (+ kind vis location 4))
-         (name (max 20
-                    (min (crate-tree--name-column-width rows)
-                         (- (crate-tree--window-width) fixed)))))
-    (vector (list "Kind" kind nil)
-            (list "Name" name nil)
-            (list "Vis" vis nil)
-            (list "Location" location nil)
-            (list "Docs" 0 nil))))
-
 ;;; Rendering
 
-(defun crate-tree--fill-items (rows)
-  "Store the items of ROWS in `crate-tree--items'."
-  (setq crate-tree--items (make-hash-table :test #'equal))
-  (dolist (row rows)
-    (puthash (crate-tree-item-path (car row)) (car row)
-             crate-tree--items)))
-
 (defun crate-tree--goto-path (path)
-  "Move point to the row of PATH, and answer non-nil when it exists."
-  (let ((index (seq-position (mapcar #'car tabulated-list-entries)
-                             path #'equal)))
-    (when index
-      (goto-char (point-min))
-      (forward-line index)
-      (beginning-of-line)
-      t)))
+  "Move point to the row of PATH, and answer non-nil on success.
+PATH is the key of the row: an item path string, or `:status' for
+the row that names why the table holds no item."
+  (when path
+    (goto-char (point-min))
+    (let ((found nil))
+      (while (and (not found) (not (eobp)))
+        (if (equal (car (last (get-text-property (point)
+                                                'list-mode-key-path)))
+                   path)
+            (setq found t)
+          (forward-line 1)))
+      (when found
+        (goto-char (line-beginning-position)))
+      found)))
 
 (defun crate-tree--status-message ()
   "Return the line that a table without rows shows."
@@ -1424,27 +1464,22 @@ Docs column takes the rest."
     (concat "No rustdoc JSON: " crate-tree--status))
    (t "No rustdoc JSON yet.")))
 
-(defun crate-tree--reprint ()
-  "Print the table from the state of the current buffer."
-  (let* ((rows (if crate-tree--root
-                   (crate-tree--rows crate-tree--root (crate-tree--state))))
-         (entries (mapcar #'crate-tree--entry rows)))
-    (setq-local crate-tree--rows rows)
-    (crate-tree--fill-items rows)
-    (setq-local tabulated-list-format (crate-tree--format rows))
-    (tabulated-list-init-header)
-    (setq-local tabulated-list-entries entries)
-    (tabulated-list-print t)
-    (when crate-tree--pending-row
-      (when (crate-tree--goto-path crate-tree--pending-row)
-        (setq crate-tree--pending-row nil)))
-    (when (null rows)
-      (let ((inhibit-read-only t))
-        (insert (propertize (crate-tree--status-message) 'face 'shadow) "\n")))))
-
-(defun crate-tree--revert (&rest _ignored)
-  "Rebuild the rustdoc JSON of the buffer source, then reprint."
-  (crate-tree--refresh))
+(defun crate-tree--reprint (&optional keep-folds)
+  "Print the table from the state of the current buffer.
+KEEP-FOLDS leaves `crate-tree--folded' as the caller set it, for a
+view that the caller restored.  Otherwise the fold set takes the state
+of the rows that the base printed, so a fold command of `list-mode'
+itself survives the rebuild.  An `equal' row list then prints nothing,
+which is safe: every cell reads the parsed item, and the fold set was
+just read back."
+  (unless keep-folds
+    (when list-mode-rows
+      (crate-tree--reconcile-folds)))
+  (setq-local crate-tree--keep-cache (make-hash-table :test #'equal))
+  (list-mode-set-rows (list (crate-tree--top-row)))
+  (when crate-tree--pending-row
+    (when (crate-tree--goto-path crate-tree--pending-row)
+      (setq crate-tree--pending-row nil))))
 
 ;;; Bookmarks
 
@@ -1454,27 +1489,47 @@ Docs column takes the rest."
 nil alike, so a key that holds a list needs this test."
   (assq property (cdr record)))
 
+(defun crate-tree--bookmark-sort (record)
+  "Return the sort of RECORD as a (NAME . DESCENDING) cons, or nil.
+A record that an older version saved holds a sort symbol instead."
+  (let ((sort (bookmark-prop-get record 'sort)))
+    (cond
+     ((consp sort) sort)
+     ((eq sort 'name) (cons "Name" nil))
+     ((eq sort 'kind) (cons "Kind" nil))
+     ((eq sort 'visibility) (cons "Vis" nil)))))
+
 (defun crate-tree--restore-bookmark (record)
   "Apply the view of RECORD to the current tree buffer.
-A fold path that the rebuilt tree no longer holds stays in the set
-and hides nothing, so a stale record still opens."
+The fold set of the record decides which rows show, and
+`list-mode-init' drops the expansion memory of the table, so a row
+that the record leaves folded stays folded.  A fold path that the
+rebuilt tree no longer holds hides nothing."
   (when (crate-tree--bookmark-prop-set-p record 'folds)
-    (setq crate-tree--folded (make-hash-table :test #'equal))
+    (setq-local crate-tree--folded (make-hash-table :test #'equal))
     (dolist (path (bookmark-prop-get record 'folds))
       (when (stringp path)
         (puthash path t crate-tree--folded))))
   (when (crate-tree--bookmark-prop-set-p record 'kinds)
-    (setq crate-tree--kinds (bookmark-prop-get record 'kinds)))
-  (setq crate-tree--public-only (and (bookmark-prop-get record 'public) t))
-  (setq crate-tree--focus (bookmark-prop-get record 'focus))
+    (setq-local crate-tree--kinds (bookmark-prop-get record 'kinds)))
+  (setq-local crate-tree--public-only
+              (and (bookmark-prop-get record 'public) t))
+  (setq-local crate-tree--focus (bookmark-prop-get record 'focus))
   (when (crate-tree--bookmark-prop-set-p record 'depth)
-    (setq crate-tree--max-depth (bookmark-prop-get record 'depth)))
-  (when (crate-tree--bookmark-prop-set-p record 'sort)
-    (setq crate-tree--sort (bookmark-prop-get record 'sort)))
-  (setq crate-tree--reverse (and (bookmark-prop-get record 'reverse) t))
-  (setq crate-tree--pending-row
-        (bookmark-prop-get record 'row))
-  (crate-tree--reprint))
+    (setq-local crate-tree--max-depth (bookmark-prop-get record 'depth)))
+  (let* ((raw (bookmark-prop-get record 'sort))
+         (old (symbolp raw))
+         (sort (crate-tree--bookmark-sort record))
+         (reverse (bookmark-prop-get record 'reverse)))
+    (setq-local crate-tree--reverse
+                (and (or (null sort) (not old)) reverse t))
+    (setq-local list-mode-default-sort-key
+                (if (and old sort reverse)
+                    (cons (car sort) t)
+                  sort)))
+  (setq-local crate-tree--pending-row (bookmark-prop-get record 'row))
+  (list-mode-init)
+  (crate-tree--reprint t))
 
 (defun crate-tree-bookmark-jump (record)
   "Restore a crate tree bookmark RECORD.
@@ -1494,45 +1549,53 @@ without one reopens the database crate."
 
 (defun crate-tree--item-at-point ()
   "Return the item of the row at point, or nil."
-  (when-let* ((id (tabulated-list-get-id)))
-    (gethash id crate-tree--items)))
+  (let ((row (list-mode-row-at-point)))
+    (when (crate-tree-row-p row)
+      (crate-tree-row-item row))))
 
 (defun crate-tree--row-item ()
   "Return the item of the row at point, or signal a `user-error'."
   (or (crate-tree--item-at-point)
       (user-error "No item at point")))
 
-(defun crate-tree--set-folded (item folded)
-  "Store ITEM as folded or unfolded according to FOLDED, then reprint."
-  (let ((path (crate-tree-item-path item)))
-    (if folded
-        (puthash path t crate-tree--folded)
-      (remhash path crate-tree--folded))
-    (crate-tree--reprint)))
+(defun crate-tree--foldable-item ()
+  "Return the item of the row at point, which must hold children."
+  (let ((item (crate-tree--row-item)))
+    (unless (crate-tree-item-children item)
+      (user-error "%s has no children" (crate-tree-item-name item)))
+    item))
 
 (defun crate-tree-fold ()
   "Fold the row at point."
   (interactive)
-  (let ((item (crate-tree--row-item)))
-    (unless (crate-tree-item-children item)
-      (user-error "%s has no children" (crate-tree-item-name item)))
-    (crate-tree--set-folded item t)))
+  (puthash (crate-tree-item-path (crate-tree--foldable-item)) t
+           crate-tree--folded)
+  (list-mode-collapse-row))
 
 (defun crate-tree-unfold ()
-  "Unfold the row at point."
+  "Unfold the row at point.
+The row could be folded while a filter or the depth limit hid its
+children, so the command sets the row state and rebuilds the table
+instead of asking the base to expand a row that it demoted."
   (interactive)
-  (let ((item (crate-tree--row-item)))
-    (unless (crate-tree-item-children item)
-      (user-error "%s has no children" (crate-tree-item-name item)))
-    (crate-tree--set-folded item nil)))
+  (remhash (crate-tree-item-path (crate-tree--foldable-item))
+           crate-tree--folded)
+  (crate-tree--reprint t))
 
 (defun crate-tree-toggle ()
-  "Fold or unfold the row at point."
+  "Fold or unfold the row at point.
+A row that the base demoted shows no child, so it toggles the fold
+set alone and the fold takes effect when the depth or the filter lets
+its children show again."
   (interactive)
-  (let ((item (crate-tree--row-item)))
-    (unless (crate-tree-item-children item)
-      (user-error "%s has no children" (crate-tree-item-name item)))
-    (crate-tree--set-folded item (not (crate-tree--folded-p item)))))
+  (let* ((item (crate-tree--foldable-item))
+         (row (list-mode-row-at-point))
+         (expanded (if (list-row-expandable row)
+                       (list-row-expanded row)
+                     (not (crate-tree--folded-p item)))))
+    (if expanded
+        (crate-tree-fold)
+      (crate-tree-unfold))))
 
 (defun crate-tree-mouse-toggle (event)
   "Fold or unfold the row that EVENT names."
@@ -1551,21 +1614,30 @@ DEPTH 1 shows the crate row alone, and DEPTH 9 shows everything."
 (defun crate-tree-sort ()
   "Sort the sibling lists by the next key."
   (interactive)
-  (setq-local crate-tree--sort
-              (pcase crate-tree--sort
-                ('source 'name)
-                ('name 'kind)
-                ('kind 'visibility)
-                (_ 'source)))
-  (crate-tree--reprint)
-  (message "Sorted by %s" crate-tree--sort))
+  (let* ((key (list-mode-sort-key))
+         (next (cond ((null key) "Name")
+                     ((equal (car key) "Name") "Kind")
+                     ((equal (car key) "Kind") "Vis")
+                     (t nil))))
+    (list-mode-set-sort next)
+    (message "Sorted by %s"
+             (or (car-safe (list-mode-sort-key)) "source"))))
 
 (defun crate-tree-reverse-sort ()
-  "Reverse the sibling lists."
+  "Reverse the sibling order of the table.
+A column sort flips its direction, and the source order reverses
+its sibling lists."
   (interactive)
-  (setq-local crate-tree--reverse (not crate-tree--reverse))
-  (crate-tree--reprint)
-  (message "Sibling order %s" (if crate-tree--reverse "reversed" "forward")))
+  (let ((key (list-mode-sort-key)))
+    (if key
+        (progn
+          (list-mode-set-sort (car key) (not (cdr key)))
+          (message "Sibling order %s"
+                   (if (cdr key) "forward" "reversed")))
+      (setq-local crate-tree--reverse (not crate-tree--reverse))
+      (crate-tree--reprint)
+      (message "Sibling order %s"
+               (if crate-tree--reverse "reversed" "forward")))))
 
 (defun crate-tree-toggle-public ()
   "Show only public items, or every item."
@@ -1603,15 +1675,15 @@ alone."
   (setq-local crate-tree--public-only nil)
   (setq-local crate-tree--focus nil)
   (setq-local crate-tree--max-depth nil)
-  (setq-local crate-tree--sort 'source)
   (setq-local crate-tree--reverse nil)
+  (list-mode-set-sort nil)
   (crate-tree--reprint))
 
 (defun crate-tree-copy-path ()
   "Copy the item path of the row at point."
   (interactive)
-  (let ((path (tabulated-list-get-id)))
-    (unless path
+  (let ((path (list-mode-key-at-point)))
+    (unless (stringp path)
       (user-error "No item at point"))
     (kill-new path)
     (message "Copied %s" path)))
@@ -1627,8 +1699,8 @@ alone."
 (defun crate-tree-browse-url ()
   "Open the docs.rs page of the row at point."
   (interactive)
-  (let ((path (tabulated-list-get-id)))
-    (unless path
+  (let ((path (list-mode-key-at-point)))
+    (unless (stringp path)
       (user-error "No item at point"))
     (browse-url (crate-tree--docs-url path))))
 
@@ -1662,22 +1734,44 @@ file answers."
                           bases))
         (expand-file-name file (car bases)))))
 
+(defun crate-tree--visit-item (item)
+  "Open the source of ITEM, an item of the crate in this buffer.
+A crate that came from the database carries no source on disk, so
+this function signals a `user-error' there."
+  (unless crate-tree--directory
+    (user-error "No source for this crate"))
+  (let ((span (crate-tree-item-span item)))
+    (unless span
+      (user-error "%s carries no span" (crate-tree-item-name item)))
+    (find-file (crate-tree--source-file crate-tree--directory (car span)))
+    (goto-char (point-min))
+    (forward-line (1- (cadr span)))))
+
 (defun crate-tree-visit ()
   "Open the source of the row at point.
 A crate that came from the database carries no source on disk, so
 this command signals a `user-error' there."
   (interactive)
-  (let ((item (crate-tree--item-at-point)))
-    (unless item
-      (user-error "No item at point"))
-    (unless crate-tree--directory
-      (user-error "No source for this crate"))
-    (let ((span (crate-tree-item-span item)))
-      (unless span
-        (user-error "%s carries no span" (crate-tree-item-name item)))
-      (find-file (crate-tree--source-file crate-tree--directory (car span)))
-      (goto-char (point-min))
-      (forward-line (1- (cadr span))))))
+  (crate-tree--visit-item (crate-tree--row-item)))
+
+;;; Evil
+
+(defvar evil-after-load-hook)
+
+(defun crate-tree--disable-list-evil ()
+  "Turn the base evil layer off in every tree buffer.
+`list-mode-evil-auto-setup' enables it in every list buffer when evil
+loads, and it reads no buffer-local option, so a tree buffer that
+outlived the load turns it off here."
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer
+      (when (and (derived-mode-p 'crate-tree-mode)
+                 (bound-and-true-p list-mode-evil-mode))
+        (list-mode-evil-mode -1)))))
+
+;; `list-mode' adds its own hook while it loads, and this file requires
+;; it first, so this function runs after the setup that it undoes.
+(add-hook 'evil-after-load-hook #'crate-tree--disable-list-evil)
 
 ;;; Embark
 

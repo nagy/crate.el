@@ -82,6 +82,8 @@
 (declare-function crate-tree-sort "crate-tree" ())
 (declare-function crate-tree-toggle "crate-tree" ())
 (declare-function crate-tree-toggle-public "crate-tree" ())
+(declare-function list-mode-narrow-column "list-mode" ())
+(declare-function list-mode-widen-column "list-mode" ())
 (declare-function crate-tree-unfold "crate-tree" ())
 (declare-function crate-tree-visit "crate-tree" ())
 (defvar crate--crates-io-url)
@@ -137,6 +139,9 @@ until a user calls `crate-evil-mode'."
     ("TAB" . crate-tree-toggle)
     ("s" . crate-tree-sort)
     ("S" . crate-tree-reverse-sort)
+    ;; Evil binds both to its paragraph motions in the motion state.
+    ("{" . list-mode-narrow-column)
+    ("}" . list-mode-widen-column)
     ;; The major mode spells these as the `f' prefix map.  A plain
     ;; two-key binding keeps the state map free of a keymap value.
     ("fp" . crate-tree-toggle-public)

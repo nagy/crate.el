@@ -17,6 +17,15 @@
       url = "github:nagy/nur-packages";
       flake = false;
     };
+
+    # The table library that `crate-tree-mode' derives from.  It is not in
+    # nixpkgs, so the package comes from its own flake; nixpkgs and the house
+    # part follow ours, so both packages are built by one Emacs.
+    emacs-list-mode = {
+      url = "github:nagy/emacs-list-mode";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.common.follows = "common";
+    };
   };
 
   outputs =
@@ -42,6 +51,7 @@
       perSystem =
         {
           pkgs,
+          system,
           config,
           ...
         }:
@@ -92,9 +102,13 @@
             src = ./.;
             name = "crate";
 
-            # The section tree is the detail view itself, so magit-section
-            # travels with the package and its users.
-            packageRequires = [ pkgs.emacsPackages.magit-section ];
+            # The section tree is the detail view itself, and the item table
+            # derives from `list-mode', so both libraries travel with the
+            # package and its users.
+            packageRequires = [
+              pkgs.emacsPackages.magit-section
+              inputs.emacs-list-mode.packages.${system}.default
+            ];
 
             # Evil reaches the build alone: evil-crate.el needs it to
             # byte-compile and the suite tests its key bindings, while a user
@@ -126,15 +140,17 @@
 
             # The four `with-eval-after-load' calls are deliberate, so only
             # errors fail the gate.  package-lint assumes online ELPA, so
-            # magit-section needs a stub entry in both package tables.
+            # magit-section and list-mode need a stub entry in both package
+            # tables.
             lint.extraEval = [
               "(setq package-lint-batch-fail-on-warnings nil)"
               ''
                 (advice-add (quote package-initialize) :after
                   (lambda (&rest _)
-                    (let ((desc (package-desc-create :name (quote magit-section) :version (quote (3 0 0)) :reqs nil :kind (quote single) :archive "stub" :summary "stub")))
-                      (push (cons (quote magit-section) (list desc)) package-alist)
-                      (push (cons (quote magit-section) (list desc)) package-archive-contents))))''
+                    (dolist (name (quote (magit-section list-mode)))
+                      (let ((desc (package-desc-create :name name :version (quote (3 0 0)) :reqs nil :kind (quote single) :archive "stub" :summary "stub")))
+                        (push (cons name (list desc)) package-alist)
+                        (push (cons name (list desc)) package-archive-contents)))))''
             ];
 
             # The shell adds the tools the rustdoc path and the local-crate
