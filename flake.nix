@@ -31,6 +31,8 @@
       url = "github:nagy/emacs-list-mode";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.common.follows = "common";
+      inputs.flake-parts.follows = "flake-parts";
+      inputs.treefmt-nix.follows = "treefmt-nix";
     };
   };
 
