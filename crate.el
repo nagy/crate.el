@@ -918,7 +918,7 @@ survives the `or' of `with-memoization'."
 ;;; Faces
 
 (defface crate-name-face
-  '((t :inherit (package-name bold) :height 1.2))
+  '((t :inherit (package-name bold)))
   "Face for the crate name."
   :group 'crate)
 
