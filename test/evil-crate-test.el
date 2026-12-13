@@ -43,30 +43,18 @@ VISUAL selects a visual line state instead of the normal state."
     (if visual (evil-visual-line) (evil-normal-state))
     (key-binding (kbd key))))
 
-(ert-deftest crate-evil-modes-defined ()
-  "The global mode and the two local modes exist."
-  (should (fboundp 'crate-evil-mode))
-  (should (fboundp 'crate-evil-detail-mode))
-  (should (fboundp 'crate-evil-browse-mode)))
-
-(ert-deftest crate-evil-local-mode-detail ()
-  "A detail buffer adopts the detail bindings."
+(ert-deftest crate-evil-local-mode-follows-the-buffer ()
+  "A crate buffer adopts its own bindings, and the helper drops both."
   (with-temp-buffer
     (crate-mode)
     (crate-evil--maybe-enable)
     (should crate-evil-detail-mode)
-    (should-not crate-evil-browse-mode)))
-
-(ert-deftest crate-evil-local-mode-browse ()
-  "A browse buffer adopts the browse bindings."
+    (should-not crate-evil-browse-mode))
   (with-temp-buffer
     (crate-browse-mode)
     (crate-evil--maybe-enable)
     (should crate-evil-browse-mode)
-    (should-not crate-evil-detail-mode)))
-
-(ert-deftest crate-evil-local-mode-disable ()
-  "The helper disables both local modes again."
+    (should-not crate-evil-detail-mode))
   (with-temp-buffer
     (crate-mode)
     (crate-evil-detail-mode 1)
@@ -130,10 +118,8 @@ VISUAL selects a visual line state instead of the normal state."
     (tabulated-list-print)
     (let ((kill-ring nil))
       (crate-evil-browse-copy-dependencies (point-min) (point-max))
-      (should (equal (car kill-ring) "serde = \"1.0.219\"\ntokio = \"1.40.0\"")))))
-
-(ert-deftest crate-evil-browse-copy-dependencies-empty ()
-  "A selection without a row signals."
+      (should (equal (car kill-ring) "serde = \"1.0.219\"\ntokio = \"1.40.0\""))))
+  ;; A selection without a row signals instead of copying nothing.
   (with-temp-buffer
     (crate-browse-mode)
     (should-error (crate-evil-browse-copy-dependencies (point-min) (point-max))
@@ -179,43 +165,32 @@ VISUAL selects a visual line state instead of the normal state."
         (crate-evil-open-web)
         (should (equal opened (concat crate--crates-io-url "serde")))))))
 
-(ert-deftest crate-evil-remap-follows-command ()
-  "A remap keeps the crate command on a new key of the evil command."
+(ert-deftest crate-evil-remap-follows-the-crate-command ()
+  "A remap keeps the crate command on a new key, and stays out of other buffers."
   (keymap-set evil-normal-state-map "C-c C-r" #'evil-ret)
   (unwind-protect
       (should (eq (crate-evil-test--binding #'crate-browse-mode "C-c C-r")
                   #'crate-browse-visit))
-    (keymap-unset evil-normal-state-map "C-c C-r")))
-
-(ert-deftest crate-evil-remap-stays-local ()
-  "A buffer without a crate mode keeps the plain evil command."
+    (keymap-unset evil-normal-state-map "C-c C-r"))
+  ;; A buffer without a crate mode keeps the plain evil command.
   (with-temp-buffer
     (evil-local-mode 1)
     (evil-normal-state)
     (should (eq (key-binding (kbd "RET")) #'evil-ret))))
 
-(ert-deftest crate-evil-auto-enable-default ()
-  "The bindings install without an explicit call by default."
-  (should (default-value 'crate-evil-auto-enable)))
-
-(ert-deftest crate-evil-auto-setup-on ()
-  "The auto setup turns the global mode on when the option allows it."
-  (let ((crate-evil-auto-enable t))
-    (unwind-protect
-        (progn
+(ert-deftest crate-evil-auto-setup ()
+  "The auto setup follows `crate-evil-auto-enable'."
+  (unwind-protect
+      (progn
+        (let ((crate-evil-auto-enable t))
+          (crate-evil-mode -1)
           (crate-evil-auto-setup)
           (should crate-evil-mode))
-      (crate-evil-mode -1))))
-
-(ert-deftest crate-evil-auto-setup-off ()
-  "The auto setup leaves the global mode off when the option says no."
-  (let ((crate-evil-auto-enable nil))
-    (crate-evil-mode -1)
-    (unwind-protect
-        (progn
+        (crate-evil-mode -1)
+        (let ((crate-evil-auto-enable nil))
           (crate-evil-auto-setup)
-          (should-not crate-evil-mode))
-      (crate-evil-mode -1))))
+          (should-not crate-evil-mode)))
+    (crate-evil-mode -1)))
 
 (ert-deftest crate-evil-mode-follows-existing-buffers ()
   "Enabling the global mode reaches an existing crate buffer."

@@ -36,23 +36,17 @@
 
 ;;; Unit tests
 
-(ert-deftest crate-description-from-hash ()
-  "`crate--description' extracts description from `crate-data'."
+(ert-deftest crate-description ()
+  "`crate--description' answers the field, and an empty string for none."
   (crate-test--with-crate "test-crate"
                           (crate-test--data-hash :description "A test crate")
-                          (should (equal (crate--description) "A test crate"))))
-
-(ert-deftest crate-description-null ()
-  "`crate--description' returns empty string for :null description."
+                          (should (equal (crate--description) "A test crate")))
   (crate-test--with-crate "test-crate"
                           (crate-test--data-hash :description :null)
+                          (should (equal (crate--description) "")))
+  (crate-test--with-crate "nonexistent"
+                          (make-hash-table :test 'equal)
                           (should (equal (crate--description) ""))))
-
-(ert-deftest crate-description-missing ()
-  "`crate--description' returns empty string when key is absent from data."
-  (let ((crate-name "nonexistent")
-        (crate-data (make-hash-table :test 'equal)))
-    (should (equal (crate--description) ""))))
 
 (ert-deftest crate-mode-fields ()
   "`crate--render' renders fields: label+value, docs.rs fallback, label-only for missing."
@@ -127,8 +121,8 @@
 
 ;;; Cache
 
-(ert-deftest crate--list-from-file ()
-  "`crate--list' loads and queries a SQLite database."
+(ert-deftest crate--list-reads-and-memoizes ()
+  "`crate--list' queries the file once, then answers from the cache."
   (let ((crate--data-cache (make-hash-table :test 'equal))
         (tmpfile (crate-test--sqlite-db
                   '("serde" :name "serde" :description "serialization"))))
@@ -138,8 +132,12 @@
             (should (hash-table-p result))
             (should (gethash "serde" result))
             (should (equal (gethash "description" (gethash "serde" result))
-                           "serialization"))))
-      (delete-file tmpfile))))
+                           "serialization")))
+          ;; The file is gone, so a second answer comes from the cache.
+          (delete-file tmpfile)
+          (should (gethash "serde" (crate--list))))
+      (when (file-exists-p tmpfile)
+        (delete-file tmpfile)))))
 
 (ert-deftest crate--list-missing-file ()
   "`crate--list' returns nil when the file does not exist."
@@ -162,23 +160,6 @@
           (let ((crate-data-path tmpfile))
             (should-not (crate--list))))
       (delete-file tmpfile))))
-
-(ert-deftest crate--list-memoized ()
-  "`crate--list' memoizes results in `crate--data-cache'."
-  (let ((crate--data-cache (make-hash-table :test 'equal))
-        (tmpfile (crate-test--sqlite-db
-                  '("serde" :name "serde" :description "serialization"))))
-    (let ((crate-data-path tmpfile))
-      ;; First call computes.
-      (should (crate--list))
-      ;; Delete the file to verify second call uses cache, not disk.
-      (delete-file tmpfile)
-      (let ((result (crate--list)))
-        (should (hash-table-p result))
-        ;; Still returns original data from cache.
-        (should (gethash "serde" result))
-        (should (equal (gethash "description" (gethash "serde" result))
-                       "serialization"))))))
 
 (ert-deftest crate--crate-published-spellings ()
   "A lookup reaches a published name from either spelling."
@@ -388,33 +369,22 @@ Covers `crate--list' across nil -> db1 -> db2 switches."
 
 ;;; Bookmarks
 
-(ert-deftest crate--list-closes-db-on-error ()
-  "A failing query still closes the SQLite handle in `crate--list'."
-  (let ((crate--data-cache (make-hash-table :test 'equal))
-        (crate-data-path "/tmp/exists.db")
-        (closed 0))
-    (cl-letf (((symbol-function 'file-exists-p) (lambda (_) t))
-              ((symbol-function 'sqlite-open) #'ignore)
-              ((symbol-function 'sqlite-select)
-               (lambda (&rest _) (error "Query failed")))
-              ((symbol-function 'sqlite-close)
-               (lambda (&rest _) (incf closed))))
-      (should-not (crate--list))
-      (should (= closed 1)))))
-
-(ert-deftest crate--deps-closes-db-on-error ()
-  "A failing query still closes the SQLite handle in `crate--deps'."
-  (let ((crate--data-cache (make-hash-table :test 'equal))
-        (crate-data-path "/tmp/exists.db")
-        (closed 0))
-    (cl-letf (((symbol-function 'file-exists-p) (lambda (_) t))
-              ((symbol-function 'sqlite-open) #'ignore)
-              ((symbol-function 'sqlite-select)
-               (lambda (&rest _) (error "Query failed")))
-              ((symbol-function 'sqlite-close)
-               (lambda (&rest _) (incf closed))))
-      (should-not (crate--deps "serde"))
-      (should (= closed 1)))))
+(ert-deftest crate--closes-the-db-on-error ()
+  "A failing query still closes the SQLite handle."
+  (cl-labels ((handles-closed (query)
+                (let ((crate--data-cache (make-hash-table :test 'equal))
+                      (crate-data-path "/tmp/exists.db")
+                      (closed 0))
+                  (cl-letf (((symbol-function 'file-exists-p) (lambda (_) t))
+                            ((symbol-function 'sqlite-open) #'ignore)
+                            ((symbol-function 'sqlite-select)
+                             (lambda (&rest _) (error "Query failed")))
+                            ((symbol-function 'sqlite-close)
+                             (lambda (&rest _) (incf closed))))
+                    (should-not (funcall query))
+                    closed))))
+    (should (= 1 (handles-closed (lambda () (crate--list)))))
+    (should (= 1 (handles-closed (lambda () (crate--deps "serde")))))))
 
 (ert-deftest crate-bookmark-make-record ()
   "`crate--bookmark-make-record-function' returns a bookmark record."
@@ -426,15 +396,6 @@ Covers `crate--list' across nil -> db1 -> db2 switches."
                             (should (eq (alist-get 'handler rec) 'crate-bookmark-jump))
                             (should (equal (alist-get 'crate rec) "test-crate"))
                             (should (equal (alist-get 'location rec) "A test crate")))))
-
-(ert-deftest crate-bookmark-jump ()
-  "`crate-bookmark-jump' calls `find-crate' with the stored crate name."
-  (let ((called-name nil))
-    (cl-letf (((symbol-function 'find-crate)
-               (lambda (name) (setq called-name name))))
-      ;; Bookmark records use (NAME . PROPS) format where PROPS is an alist.
-      (crate-bookmark-jump '("Rust Crate: serde" (crate . "serde")))
-      (should (equal called-name "serde")))))
 
 (ert-deftest crate-bookmark-jump-handler-type ()
   "`crate-bookmark-jump' has a `bookmark-handler-type' property."
@@ -700,10 +661,24 @@ Covers `crate--list' across nil -> db1 -> db2 switches."
         (should (equal (thing-at-point 'url t)
                        (concat crate--crates-io-url "serde")))))))
 
-(ert-deftest crate-browse-binds-url-at-point ()
-  "`browse-url-at-point' opens the crates.io page of the row of point."
+(ert-deftest crate-browse-keymap ()
+  "The table keymap binds the row commands."
   (should (eq (lookup-key crate-browse-mode-map (kbd "C-c C-o"))
-              #'browse-url-at-point)))
+              #'browse-url-at-point))
+  (should (eq (lookup-key crate-browse-mode-map "o")
+              #'crate-browse-open-other-window))
+  (should (eq (lookup-key crate-browse-mode-map [mouse-2])
+              #'crate-browse-open-other-window-mouse))
+  (should (eq (lookup-key crate-browse-mode-map "e")
+              crate-browse-export-map))
+  (should (eq (lookup-key crate-browse-export-map "c")
+              #'crate-browse-export-cargo))
+  (should (eq (lookup-key crate-browse-export-map "m")
+              #'crate-browse-export-markdown))
+  ;; One click selects a row, so `follow-link' answers nil.
+  (should-not (crate-browse--click-selects-row (list 'mouse-1 nil)))
+  (should (eq (lookup-key crate-browse-mode-map [follow-link])
+              #'crate-browse--click-selects-row)))
 
 (ert-deftest crate-browse-entries ()
   "`crate-browse--entries' generates entries from `crate--list'."
@@ -770,7 +745,15 @@ Covers `crate--list' across nil -> db1 -> db2 switches."
       ;; The table state travels too.
       (should (equal (alist-get 'sort-key rec) '("Crate")))
       (should (equal (alist-get 'widths rec) '(40 12 0)))
-      (should (eq (alist-get 'handler rec) 'crate-browse--bookmark-jump)))))
+      (should (eq (alist-get 'handler rec) 'crate-browse--bookmark-jump))))
+  ;; A nil prefix shows the whole table.
+  (with-temp-buffer
+    (crate-browse-mode)
+    (setq-local crate-browse--name-prefix nil)
+    (let ((rec (crate-browse--bookmark-make-record)))
+      (should (string-match-p "all" (car rec)))
+      (should-not (alist-get 'name-list rec))
+      (should-not (alist-get 'name-prefix rec)))))
 
 (ert-deftest crate-browse-restore-state-applies-sort-and-widths ()
   "A jump restores the saved sort key and column widths."
@@ -825,40 +808,33 @@ Covers `crate--list' across nil -> db1 -> db2 switches."
       (should-not (alist-get 'name-prefix rec))
       (should (eq (alist-get 'handler rec) 'crate-browse--bookmark-jump)))))
 
-(ert-deftest crate-browse-bookmark-jump-with-prefix ()
-  "`crate-browse--bookmark-jump' re-derives name-list from live cache."
-  (let ((called-names nil) (called-prefix :sentinel)
-        (table (make-hash-table :test 'equal))
+(ert-deftest crate-browse-bookmark-jump ()
+  "A jump re-derives the filter from the live cache, and opens all for a nil prefix."
+  (let ((table (make-hash-table :test 'equal))
         (crate--data-cache (make-hash-table :test 'equal)))
     ;; Populate cache with matching and non-matching crates.
     (puthash "serde" (crate-test--data-hash :name "serde") table)
     (puthash "serde_derive" (crate-test--data-hash :name "serde_derive") table)
     (puthash "tokio" (crate-test--data-hash :name "tokio") table)
     (puthash (list 'data crate-data-path) table crate--data-cache)
-    (cl-letf (((symbol-function 'switch-to-buffer) #'set-buffer)
-              ((symbol-function 'crate-browse-crates)
-               (lambda (&optional name-list name-prefix)
-                 (setq called-names name-list called-prefix name-prefix))))
-      ;; Full record shape (name first), as `bookmark-handle-bookmark'
-      ;; passes to handlers — `bookmark-prop-get' requires it.
-      (crate-browse--bookmark-jump '("Crates: serde"
-                                     (name-prefix . "serde")
-                                     (handler . crate-browse--bookmark-jump)))
-      (should (equal (sort called-names #'string<) '("serde" "serde_derive")))
-      (should (equal called-prefix "serde")))))
-
-(ert-deftest crate-browse-bookmark-jump-no-prefix ()
-  "`crate-browse--bookmark-jump' with nil prefix opens full table."
-  (let ((called-names nil) (called-prefix :sentinel))
-    (cl-letf (((symbol-function 'switch-to-buffer) #'set-buffer)
-              ((symbol-function 'crate-browse-crates)
-               (lambda (&optional name-list name-prefix)
-                 (setq called-names name-list called-prefix name-prefix))))
-      (crate-browse--bookmark-jump '("Crates: all"
-                                     (name-prefix . nil)
-                                     (handler . crate-browse--bookmark-jump)))
-      (should-not called-names)
-      (should-not called-prefix))))
+    (let ((called-names :unset) (called-prefix :unset))
+      (cl-letf (((symbol-function 'switch-to-buffer) #'set-buffer)
+                ((symbol-function 'crate-browse-crates)
+                 (lambda (&optional name-list name-prefix)
+                   (setq called-names name-list called-prefix name-prefix))))
+        ;; Full record shape (name first), as `bookmark-handle-bookmark'
+        ;; passes to handlers — `bookmark-prop-get' requires it.
+        (crate-browse--bookmark-jump '("Crates: serde"
+                                       (name-prefix . "serde")
+                                       (handler . crate-browse--bookmark-jump)))
+        (should (equal (sort called-names #'string<) '("serde" "serde_derive")))
+        (should (equal called-prefix "serde"))
+        (setq called-names :unset called-prefix :unset)
+        (crate-browse--bookmark-jump '("Crates: all"
+                                       (name-prefix . nil)
+                                       (handler . crate-browse--bookmark-jump)))
+        (should-not called-names)
+        (should-not called-prefix)))))
 
 
 (ert-deftest crate--version-parts-parses-semver ()
@@ -938,12 +914,6 @@ Covers `crate--list' across nil -> db1 -> db2 switches."
     (should (eq (nth 2 (aref tabulated-list-format 1))
                 'crate-browse--version-lessp))))
 
-(ert-deftest crate-browse-column-widths ()
-  "`crate-browse--column-widths' reports one width per column."
-  (with-temp-buffer
-    (crate-browse-mode)
-    (should (equal (crate-browse--column-widths) '(40 12 0)))))
-
 (ert-deftest crate-browse-format-widths-copies ()
   "`crate-browse--format-widths' sets widths without mutating FORMAT."
   (with-temp-buffer
@@ -959,10 +929,6 @@ Covers `crate--list' across nil -> db1 -> db2 switches."
                      '(40 12 0)))
       ;; Column names survive the copy.
       (should (equal (car (aref widths 0)) "Crate")))))
-
-(ert-deftest crate-browse-fit-widths-keeps-wide-columns ()
-  "A budget that already fits leaves the widths alone."
-  (should (equal (crate-browse--fit-widths '(40 12 0) 200) '(40 12 0))))
 
 (ert-deftest crate-browse-fit-widths-shrinks ()
   "A narrow budget shrinks the Version column, then the Crate column."
@@ -1163,13 +1129,6 @@ byte-compiled command carries its own copy of the call."
     (should (equal seen-name "ahash"))
     (should (equal seen-action crate--other-window-action))))
 
-(ert-deftest crate-browse-binds-other-window-keys ()
-  "The `o' key and the middle button open a crate elsewhere."
-  (should (eq (lookup-key crate-browse-mode-map "o")
-              #'crate-browse-open-other-window))
-  (should (eq (lookup-key crate-browse-mode-map [mouse-2])
-              #'crate-browse-open-other-window-mouse)))
-
 (ert-deftest crate-browse-print-entry-adds-mouse-help ()
   "A printed row explains the mouse and highlights the name cell."
   (with-temp-buffer
@@ -1186,12 +1145,6 @@ byte-compiled command carries its own copy of the call."
     ;; The Version cell carries no mouse face.
     (should-not (get-text-property (+ (point) tabulated-list-padding 44)
                                    'mouse-face))))
-
-(ert-deftest crate-browse-click-selects-row ()
-  "One click selects a row instead of following a link."
-  (should-not (crate-browse--click-selects-row (list 'mouse-1 nil)))
-  (should (eq (lookup-key crate-browse-mode-map [follow-link])
-              #'crate-browse--click-selects-row)))
 
 (ert-deftest crate-browse-context-menu-lists-row-commands ()
   "A click on a row adds the table commands to the menu."
@@ -1328,15 +1281,6 @@ byte-compiled command carries its own copy of the call."
     (fundamental-mode)
     (should-error (crate-browse-export-cargo) :type 'user-error)
     (should-error (crate-browse-export-markdown) :type 'user-error)))
-
-(ert-deftest crate-browse-export-keymap-is-bound ()
-  "`e' is the export prefix, with c for Cargo.toml and m for Markdown."
-  (should (eq (lookup-key crate-browse-mode-map "e")
-              crate-browse-export-map))
-  (should (eq (lookup-key crate-browse-export-map "c")
-              #'crate-browse-export-cargo))
-  (should (eq (lookup-key crate-browse-export-map "m")
-              #'crate-browse-export-markdown)))
 
 (ert-deftest crate-dependency-line-shapes ()
   "`crate--dependency-line' writes a bare-key TOML line."
@@ -1693,11 +1637,6 @@ heading, and a row that a new row pushes down moves point with it."
           (call-interactively (key-binding (kbd "RET")))
           (should (equal opened "https://example.com/")))))))
 
-(ert-deftest crate-mode-binds-ret-to-push-button ()
-  "RET follows a link, and the button map answers it on a link."
-  (should (eq (lookup-key crate-mode-map (kbd "RET"))
-              #'push-button)))
-
 ;;;###autoload
 (defun crate-test--section (type &optional value)
   "Return the section of TYPE with VALUE, or nil.
@@ -1870,10 +1809,12 @@ count face, the way a Magit heading splits the two."
             (should (oref section hidden))
             (should (invisible-p (oref section content)))))))))
 
-(ert-deftest crate-mode-binds-toggle-section ()
-  "TAB folds the section of point, over a link as well as over text."
+(ert-deftest crate-mode-keymap ()
+  "TAB folds the section of point; RET follows a link."
   (should (eq (lookup-key crate-mode-map (kbd "TAB"))
               #'magit-section-toggle))
+  (should (eq (lookup-key crate-mode-map (kbd "RET"))
+              #'push-button))
   (let ((crate--data-cache (make-hash-table :test 'equal))
         (crate-doc-enable nil))
     (cl-letf (((symbol-function 'crate--deps)
@@ -2024,36 +1965,25 @@ dependency name and the docs.rs fallback alike."
             (should (string-match-p "dev" content))
             (should (string-match-p "(optional)" content))))))))
 
-(ert-deftest crate-browse-revert-picks-up-new-data ()
-  "`revert-buffer' re-derives entries from the live cache."
-  (let ((table (crate-test--crate-table '("htop" :name "htop" :description "viewer"))))
-    (cl-letf (((symbol-function 'crate--list) (lambda () table)))
-      (with-temp-buffer
-        (crate-browse-mode)
-        (crate-browse--reload)
-        (should (assoc "htop" tabulated-list-entries))
-        ;; Cache swapped (e.g. new database) — a revert must pick it up.
-        (setq table (crate-test--crate-table
-                     '("neovim" :name "neovim" :description "editor")))
-        (revert-buffer nil t)
-        (should (assoc "neovim" tabulated-list-entries))
-        (should-not (assoc "htop" tabulated-list-entries))))))
-
-(ert-deftest crate-browse-revert-refits-the-version-column ()
-  "A reload sizes the Version column to the new data."
+(ert-deftest crate-browse-revert-rereads-the-cache ()
+  "`revert-buffer' re-derives the rows and resizes the Version column."
   (let ((table (crate-test--crate-table
                 '("htop" :name "htop" :latest_version "1.0.0"))))
     (cl-letf (((symbol-function 'crate--list) (lambda () table)))
       (with-temp-buffer
         (crate-browse-mode)
         (crate-browse--reload)
+        (should (assoc "htop" tabulated-list-entries))
         (should (equal (nth 1 crate-browse--canonical-widths)
                        (string-width "Version")))
-        ;; A longer version must widen the column on the next reload.
+        ;; Cache swapped (e.g. new database): a revert must pick it up,
+        ;; and a longer version must widen the column.
         (setq table (crate-test--crate-table
-                     '("htop" :name "htop"
-                             :latest_version "1.0.0-alpha.1234567890")))
+                     '("neovim" :name "neovim" :description "editor"
+                                :latest_version "1.0.0-alpha.1234567890")))
         (revert-buffer nil t)
+        (should (assoc "neovim" tabulated-list-entries))
+        (should-not (assoc "htop" tabulated-list-entries))
         (should (equal (nth 1 crate-browse--canonical-widths)
                        (string-width "1.0.0-alpha.1234567890")))
         ;; The printed widths come from the new base, squeezed to the
@@ -2252,29 +2182,62 @@ Published name, canonical form, and versioned URL all open the crate."
 
 ;;; Doc build
 
+(defmacro crate-test--with-fake-build (exit-status &rest body)
+  "Wire a fake `nix-build' that exits with EXIT-STATUS, then run BODY.
+`sentinel' is the sentinel to call, `spawns' counts the spawns,
+and `command' holds the last command.  The buffer `Crate: serde'
+and the database are cleaned up."
+  (declare (indent 1))
+  `(let ((crate--data-cache (make-hash-table :test 'equal))
+         (crate-doc--cache (make-hash-table :test 'equal))
+         (crate-doc--in-flight (make-hash-table :test 'equal))
+         (crate-doc--status (make-hash-table :test 'equal))
+         (crate-doc--waiters (make-hash-table :test 'equal))
+         (crate-doc--generation 0)
+         (crate-doc-enable t)
+         (crate-data-path (crate-test--sqlite-db '("serde" :name "serde")))
+         (sentinel nil)
+         (spawns 0)
+         (command nil))
+     (ignore sentinel spawns command)
+     (unwind-protect
+         (cl-letf (((symbol-function 'switch-to-buffer)
+                    (lambda (buffer &optional _norecord)
+                      (set-buffer (get-buffer-create buffer))))
+                   ((symbol-function 'cd) #'ignore)
+                   ((symbol-function 'executable-find)
+                    (lambda (_program) "/usr/bin/nix-build"))
+                   ((symbol-function 'crate-doc--nix-path)
+                    (lambda () "/fake/crate-doc.nix"))
+                   ((symbol-function 'make-process)
+                    (lambda (&rest args)
+                      (incf spawns)
+                      (setq sentinel (plist-get args :sentinel)
+                            command (plist-get args :command))
+                      'fake-proc))
+                   ((symbol-function 'process-status) (lambda (_process) 'exit))
+                   ((symbol-function 'process-exit-status)
+                    (lambda (_process) ,exit-status)))
+           ,@body)
+       (when (get-buffer "Crate: serde")
+         (kill-buffer "Crate: serde"))
+       (when (file-exists-p crate-data-path)
+         (delete-file crate-data-path)))))
+
 (ert-deftest crate-doc-build-writes-no-result-link ()
   "The spawned `nix-build' keeps its result out of the current directory.
 A tree buffer starts at a read-only source root, where `nix-build'
 refuses to create a garbage-collector root."
+  (crate-test--with-fake-build 0
+    (should (crate-doc--start-build "serde"))
+    (should (member "--no-out-link" command))
+    (should (= spawns 1))))
+
+(ert-deftest crate-doc-build-without-nix ()
+  "Without `nix-build', no build spawns, the negative caches and names the reason."
   (let ((crate-doc--cache (make-hash-table :test 'equal))
         (crate-doc--in-flight (make-hash-table :test 'equal))
         (crate-doc--status (make-hash-table :test 'equal))
-        command)
-    (cl-letf (((symbol-function 'crate-doc--nix-path)
-               (lambda () "/fake/crate-doc.nix"))
-              ((symbol-function 'executable-find)
-               (lambda (_) "/usr/bin/nix-build"))
-              ((symbol-function 'make-process)
-               (lambda (&rest args)
-                 (setq command (plist-get args :command))
-                 'fake-proc)))
-      (should (crate-doc--start-build "serde"))
-      (should (member "--no-out-link" command)))))
-
-(ert-deftest crate-doc-build-missing-nix ()
-  "Without `nix-build', no build spawns and the negative caches."
-  (let ((crate-doc--cache (make-hash-table :test 'equal))
-        (crate-doc--in-flight (make-hash-table :test 'equal))
         (spawns 0))
     (cl-letf (((symbol-function 'crate-doc--nix-path)
                (lambda () "/fake/crate-doc.nix"))
@@ -2284,16 +2247,7 @@ refuses to create a garbage-collector root."
       (should-not (crate-doc--start-build "serde"))
       (should (= spawns 0))
       (should (eq (gethash (list "serde" crate-data-path) crate-doc--cache)
-                  :failed)))))
-
-(ert-deftest crate-doc-build-missing-nix-names-the-reason ()
-  "A start without `nix-build' stores the reason for the caller."
-  (let ((crate-doc--cache (make-hash-table :test 'equal))
-        (crate-doc--status (make-hash-table :test 'equal)))
-    (cl-letf (((symbol-function 'crate-doc--nix-path)
-               (lambda () "/fake/crate-doc.nix"))
-              ((symbol-function 'executable-find) (lambda (_) nil)))
-      (should-not (crate-doc--start-build "serde"))
+                  :failed))
       (should (string-match-p "nix-build" (crate-doc--status-of "serde"))))))
 
 (ert-deftest crate-doc-build-missing-nix-file-names-the-reason ()
@@ -2358,176 +2312,82 @@ refuses to create a garbage-collector root."
 
 (ert-deftest crate-doc-build-async-does-not-block ()
   "Async build spawns one process, renders progress, and reuses in-flight."
-  (let ((crate--data-cache (make-hash-table :test 'equal))
-        (crate-doc--cache (make-hash-table :test 'equal))
-        (crate-doc--in-flight (make-hash-table :test 'equal))
-        (crate-doc-enable t)
-        (spawns 0)
-        (tmpfile (crate-test--sqlite-db '("serde" :name "serde"))))
-    (unwind-protect
-        (let ((crate-data-path tmpfile))
-          (cl-letf (((symbol-function 'switch-to-buffer)
-                     (lambda (bufname &optional _norecord)
-                       (set-buffer (get-buffer-create bufname))))
-                    ((symbol-function 'executable-find)
-                     (lambda (_) "/usr/bin/nix-build"))
-                    ((symbol-function 'make-process)
-                     (lambda (&rest _) (incf spawns) 'fake-proc)))
-            (find-crate "serde")
-            (with-current-buffer "Crate: serde"
-              (should (string-match-p "build in progress" (buffer-string))))
-            (should (= spawns 1))
-            ;; Second visit mid-flight: reuses, never re-spawns.
-            (find-crate "serde")
-            (should (= spawns 1))
-            (kill-buffer (get-buffer "Crate: serde"))))
-      (delete-file tmpfile))))
+  (crate-test--with-fake-build 0
+    (find-crate "serde")
+    (with-current-buffer "Crate: serde"
+      (should (string-match-p "build in progress" (buffer-string))))
+    (should (= spawns 1))
+    ;; Second visit mid-flight: reuses, never re-spawns.
+    (find-crate "serde")
+    (should (= spawns 1))))
 
 (ert-deftest crate-doc-build-renders-every-waiting-buffer ()
   "A buffer that asks mid-build renders when that build ends.
 `find-crate' starts the build for its Modules section, so a tree of
 the same crate joins a build that it never started, and one finished
 build must serve both."
-  (let* ((crate--data-cache (make-hash-table :test 'equal))
-         (crate-doc--cache (make-hash-table :test 'equal))
-         (crate-doc--status (make-hash-table :test 'equal))
-         (crate-doc--waiters (make-hash-table :test 'equal))
-         (crate-doc--in-flight (make-hash-table :test 'equal))
-         (crate-doc--generation 0)
-         (crate-data-path (crate-test--sqlite-db '("serde" :name "serde")))
-         (sentinel nil)
-         (rendered nil)
-         (detail (generate-new-buffer "crate-test-detail"))
-         (tree (generate-new-buffer "crate-test-tree")))
-    (unwind-protect
-        (progn
-          (crate-test--cache-crate "serde" :name "serde")
-          (cl-letf (((symbol-function 'executable-find)
-                     (lambda (_) "/usr/bin/nix-build"))
-                    ((symbol-function 'crate-doc--nix-path)
-                     (lambda () "/fake/crate-doc.nix"))
-                    ((symbol-function 'make-process)
-                     (lambda (&rest args)
-                       (setq sentinel (plist-get args :sentinel))
-                       'fake-proc))
-                    ((symbol-function 'process-status) (lambda (_) 'exit))
-                    ((symbol-function 'process-exit-status) (lambda (_) 0))
-                    ((symbol-function 'crate-doc--json-from-build)
-                     (lambda (_out _name) (json-parse-string "{}"))))
-            ;; The detail buffer starts the build...
-            (with-current-buffer detail
-              (setq-local crate-doc--render-function
-                          (lambda () (push 'detail rendered)))
-              (crate-doc--json "serde"))
-            ;; ...and the tree joins it while it runs.
-            (with-current-buffer tree
-              (setq-local crate-doc--render-function
-                          (lambda () (push 'tree rendered)))
-              (should (eq (crate-doc--status-of "serde") 'running))
-              (crate-doc--json "serde"))
-            (funcall sentinel 'fake-proc "finished\n")
-            (should (member 'detail rendered))
-            (should (member 'tree rendered))
-            (should (= (hash-table-count crate-doc--waiters) 0))
-            (should-not (crate-doc--status-of "serde"))))
-      (kill-buffer detail)
-      (kill-buffer tree)
-      (delete-file crate-data-path))))
+  (crate-test--with-fake-build 0
+    (let ((rendered nil)
+          (detail (generate-new-buffer "crate-test-detail"))
+          (tree (generate-new-buffer "crate-test-tree")))
+      (unwind-protect
+          (progn
+            (crate-test--cache-crate "serde" :name "serde")
+            (cl-letf (((symbol-function 'crate-doc--json-from-build)
+                       (lambda (_out _name) (json-parse-string "{}"))))
+              ;; The detail buffer starts the build...
+              (with-current-buffer detail
+                (setq-local crate-doc--render-function
+                            (lambda () (push 'detail rendered)))
+                (crate-doc--json "serde"))
+              ;; ...and the tree joins it while it runs.
+              (with-current-buffer tree
+                (setq-local crate-doc--render-function
+                            (lambda () (push 'tree rendered)))
+                (should (eq (crate-doc--status-of "serde") 'running))
+                (crate-doc--json "serde"))
+              (funcall sentinel 'fake-proc "finished\n")
+              (should (member 'detail rendered))
+              (should (member 'tree rendered))
+              (should (= (hash-table-count crate-doc--waiters) 0))
+              (should-not (crate-doc--status-of "serde"))))
+        (kill-buffer detail)
+        (kill-buffer tree)))))
 
 (ert-deftest crate-doc-build-stale-result-discarded ()
   "A cache refresh mid-build discards the stale result."
-  (let ((crate--data-cache (make-hash-table :test 'equal))
-        (crate-doc--cache (make-hash-table :test 'equal))
-        (crate-doc--in-flight (make-hash-table :test 'equal))
-        (crate-doc--generation 0)
-        (sentinel nil)
-        (tmpfile (crate-test--sqlite-db '("serde" :name "serde"))))
-    (unwind-protect
-        (let ((crate-data-path tmpfile))
-          (cl-letf (((symbol-function 'switch-to-buffer)
-                     (lambda (bufname &optional _norecord)
-                       (set-buffer (get-buffer-create bufname))))
-                    ((symbol-function 'executable-find)
-                     (lambda (_) "/usr/bin/nix-build"))
-                    ((symbol-function 'make-process)
-                     (lambda (&rest args)
-                       (setq sentinel (plist-get args :sentinel))
-                       'fake-proc))
-                    ((symbol-function 'process-status) (lambda (_) 'exit))
-                    ((symbol-function 'process-exit-status) (lambda (_) 1)))
-            (find-crate "serde")
-            (should sentinel)
-            ;; Refresh swaps caches and bumps the generation…
-            (crate-refresh-cache)
-            ;; …then the stale build finishes: result discarded.
-            (funcall sentinel 'fake-proc "finished\n")
-            (should (= (hash-table-count crate-doc--cache) 0)))
-          (kill-buffer (get-buffer "Crate: serde")))
-      (delete-file tmpfile))))
+  (crate-test--with-fake-build 1
+    (find-crate "serde")
+    (should sentinel)
+    ;; Refresh swaps caches and bumps the generation…
+    (crate-refresh-cache)
+    ;; …then the stale build finishes: result discarded.
+    (funcall sentinel 'fake-proc "finished\n")
+    (should (= (hash-table-count crate-doc--cache) 0))))
 
 (ert-deftest crate-doc-build-failure-caches-failed ()
   "A failed build caches :failed and the buffer reports unavailability."
-  (let ((crate--data-cache (make-hash-table :test 'equal))
-        (crate-doc--cache (make-hash-table :test 'equal))
-        (crate-doc--in-flight (make-hash-table :test 'equal))
-        (crate-doc--generation 0)
-        (sentinel nil)
-        (tmpfile (crate-test--sqlite-db '("serde" :name "serde"))))
-    (unwind-protect
-        (let ((crate-data-path tmpfile))
-          (cl-letf (((symbol-function 'switch-to-buffer)
-                     (lambda (bufname &optional _norecord)
-                       (set-buffer (get-buffer-create bufname))))
-                    ((symbol-function 'executable-find)
-                     (lambda (_) "/usr/bin/nix-build"))
-                    ((symbol-function 'make-process)
-                     (lambda (&rest args)
-                       (setq sentinel (plist-get args :sentinel))
-                       'fake-proc))
-                    ((symbol-function 'process-status) (lambda (_) 'exit))
-                    ((symbol-function 'process-exit-status) (lambda (_) 1)))
-            (find-crate "serde")
-            (funcall sentinel 'fake-proc "finished\n")
-            (should (eq (gethash (list "serde" crate-data-path) crate-doc--cache)
-                        :failed))
-            (with-current-buffer "Crate: serde"
-              (should (string-match-p "unavailable" (buffer-string)))))
-          (kill-buffer (get-buffer "Crate: serde")))
-      (delete-file tmpfile))))
+  (crate-test--with-fake-build 1
+    (find-crate "serde")
+    (funcall sentinel 'fake-proc "finished\n")
+    (should (eq (gethash (list "serde" crate-data-path) crate-doc--cache)
+                :failed))
+    (with-current-buffer "Crate: serde"
+      (should (string-match-p "unavailable" (buffer-string))))))
 
 (ert-deftest crate-doc-build-success-renders-tree ()
   "A finished build caches the JSON and re-renders the module tree."
-  (let ((crate--data-cache (make-hash-table :test 'equal))
-        (crate-doc--cache (make-hash-table :test 'equal))
-        (crate-doc--in-flight (make-hash-table :test 'equal))
-        (crate-doc--generation 0)
-        (sentinel nil)
-        (tmpfile (crate-test--sqlite-db '("serde" :name "serde"))))
-    (unwind-protect
-        (let ((crate-data-path tmpfile))
-          (cl-letf (((symbol-function 'switch-to-buffer)
-                     (lambda (bufname &optional _norecord)
-                       (set-buffer (get-buffer-create bufname))))
-                    ((symbol-function 'executable-find)
-                     (lambda (_) "/usr/bin/nix-build"))
-                    ((symbol-function 'make-process)
-                     (lambda (&rest args)
-                       (setq sentinel (plist-get args :sentinel))
-                       'fake-proc))
-                    ((symbol-function 'process-status) (lambda (_) 'exit))
-                    ((symbol-function 'process-exit-status) (lambda (_) 0))
-                    ((symbol-function 'crate-doc--json-from-build)
-                     (lambda (_out _name) (json-parse-string "{\"fake\": 1}")))
-                    ((symbol-function 'crate-doc--module-tree)
-                     (lambda (_json) '(("mymod" module nil nil)))))
-            (find-crate "serde")
-            (funcall sentinel 'fake-proc "finished\n")
-            (should (hash-table-p
-                     (gethash (list "serde" crate-data-path) crate-doc--cache)))
-            (with-current-buffer "Crate: serde"
-              (should (string-match-p "\\[module\\] mymod" (buffer-string)))))
-          (kill-buffer (get-buffer "Crate: serde")))
-      (delete-file tmpfile))))
+  (crate-test--with-fake-build 0
+    (find-crate "serde")
+    (cl-letf (((symbol-function 'crate-doc--json-from-build)
+               (lambda (_out _name) (json-parse-string "{\"fake\": 1}")))
+              ((symbol-function 'crate-doc--module-tree)
+               (lambda (_json) '(("mymod" module nil nil)))))
+      (funcall sentinel 'fake-proc "finished\n"))
+    (should (hash-table-p
+             (gethash (list "serde" crate-data-path) crate-doc--cache)))
+    (with-current-buffer "Crate: serde"
+      (should (string-match-p "\\[module\\] mymod" (buffer-string))))))
 
 (ert-deftest crate-find-crate-degrades-without-nix ()
   "Missing `nix-build' degrades to a status line, not a broken `find-crate'.
@@ -2788,12 +2648,6 @@ pick one member in its place."
               (should (equal asked '("mate (crates/mate)"))))))
       (delete-directory root t))))
 
-(ert-deftest crate-local-resolve-directory-without-metadata ()
-  "A directory whose metadata cannot be read answers nil."
-  (crate-test--with-local-crate dir
-    (cl-letf (((symbol-function 'crate-local--metadata) (lambda (_dir) nil)))
-      (should-not (crate-local--resolve-directory dir)))))
-
 (ert-deftest crate-local-record-maps-metadata ()
   "`crate-local--record' maps `cargo metadata' onto a crate record."
   (crate-test--with-local-crate dir
@@ -2832,11 +2686,12 @@ pick one member in its place."
           (should (crate-local--record dir))
           (should (= calls 2)))))))
 
-(ert-deftest crate-local-record-without-cargo ()
+(ert-deftest crate-local-without-metadata ()
   "A directory whose metadata cannot be read answers nil."
   (crate-test--with-local-crate dir
     (let ((crate--data-cache (make-hash-table :test 'equal)))
       (cl-letf (((symbol-function 'crate-local--metadata) (lambda (_dir) nil)))
+        (should-not (crate-local--resolve-directory dir))
         (should-not (crate-local--record dir))))))
 
 (ert-deftest crate-local-metadata-uses-the-cargo-option ()

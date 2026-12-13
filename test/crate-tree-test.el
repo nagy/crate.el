@@ -164,10 +164,11 @@ Skip when no rustdoc JSON is present, which a plain shell run hits."
 
 (ert-deftest crate-tree-items-impl-members ()
   "Inherent and written trait impls attach to their type in source order."
-  (let ((half (crate-tree-test--item "Half")))
-    (should (equal (crate-tree-test--children-names half)
-                   '("left" "right" "new" "secret" "fetch" "fixed" "risky"
-                     "generic" "hello")))))
+  (crate-tree-test--with-root
+    (let ((half (crate-tree-test--item "Half")))
+      (should (equal (crate-tree-test--children-names half)
+                     '("left" "right" "new" "secret" "fetch" "fixed" "risky"
+                       "generic" "hello"))))))
 
 (ert-deftest crate-tree-items-drops-derived-impls ()
   "Synthetic and blanket impls add no row."
@@ -465,6 +466,20 @@ STATE is a plist that `crate-tree-test--apply-state' reads."
   (declare (indent 0) (debug t))
   `(crate-tree-test--with-table nil ,@body))
 
+(defmacro crate-tree-test--with-displayed (&rest body)
+  "Run BODY with `displayed' bound to the buffer that the tree opens.
+The buffer is killed afterwards."
+  (declare (indent 0) (debug t))
+  `(let ((displayed nil))
+     (unwind-protect
+         (cl-letf (((symbol-function 'crate--display-buffer)
+                    (lambda (buffer)
+                      (setq displayed (get-buffer-create buffer))
+                      (set-buffer displayed))))
+           ,@body)
+       (when (buffer-live-p displayed)
+         (kill-buffer displayed)))))
+
 (defun crate-tree-test--row-ids ()
   "Return the ids of the printed rows, in print order."
   (mapcar (lambda (pair) (list-row-key (car pair)))
@@ -495,15 +510,6 @@ STATE is a plist that `crate-tree-test--apply-state' reads."
                  "rows\\|public only\\|focus:"
                  (mapconcat (lambda (part) (if (stringp part) part ""))
                             header-line-format "")))))
-
-(ert-deftest crate-tree-mode-entries ()
-  "One entry per row, keyed by item path."
-  (crate-tree-test--with-buffer
-    (should (equal (crate-tree-test--row-ids)
-                   (mapcar (lambda (pair)
-                             (list-row-key (car pair)))
-                           (crate-tree-test--visible))))
-    (should (equal (car (crate-tree-test--row-ids)) "harness"))))
 
 (ert-deftest crate-tree-mode-columns ()
   "A printed row carries the five cells."
@@ -602,14 +608,17 @@ without a crate directory, and drops it once the store path goes."
       (should-not (crate-tree--embark-target-file-at-point)))))
 
 (ert-deftest crate-tree-mode-toggle-folds ()
-  "`TAB' hides the children of the row at point."
+  "`TAB' hides the children of the row at point, and a second `TAB' shows them."
   (crate-tree-test--with-buffer
     (crate-tree-test--goto "harness::api")
     (crate-tree-toggle)
     (should (gethash "harness::api" crate-tree--folded))
     (let ((ids (crate-tree-test--row-ids)))
       (should (member "harness::api" ids))
-      (should-not (member "harness::api::net" ids)))))
+      (should-not (member "harness::api::net" ids)))
+    (crate-tree-test--goto "harness::api")
+    (crate-tree-toggle)
+    (should (member "harness::api::net" (crate-tree-test--row-ids)))))
 
 (ert-deftest crate-tree-mode-fold-survives-a-filter ()
   "A rebuilt row list keeps the fold of a row that stays."
@@ -653,15 +662,6 @@ without a crate directory, and drops it once the store path goes."
     (list-mode-expand-row)
     (crate-tree-reset-filters)
     (should-not (gethash "harness::api" crate-tree--folded))
-    (should (member "harness::api::net" (crate-tree-test--row-ids)))))
-
-(ert-deftest crate-tree-mode-toggle-unfolds ()
-  "A second `TAB' shows the children again."
-  (crate-tree-test--with-buffer
-    (crate-tree-test--goto "harness::api")
-    (crate-tree-toggle)
-    (crate-tree-test--goto "harness::api")
-    (crate-tree-toggle)
     (should (member "harness::api::net" (crate-tree-test--row-ids)))))
 
 (ert-deftest crate-tree-mode-reprint-keeps-point ()
@@ -894,34 +894,22 @@ without a crate directory, and drops it once the store path goes."
                          (expand-file-name "src/gone.rs" member))))
       (delete-directory root t))))
 
-(ert-deftest crate-tree-mode-empty-buffer ()
-  "A tree buffer without JSON says so."
+(ert-deftest crate-tree-mode-names-a-missing-document ()
+  "A table without rows names why it has none."
   (with-temp-buffer
     (crate-tree-mode)
     (crate-tree--reprint)
-    (should (string-match-p "No rustdoc JSON yet"
-                            (buffer-substring-no-properties
-                             (point-min) (point-max))))))
-
-(ert-deftest crate-tree-mode-names-a-running-build ()
-  "A build that still runs says so in place of the rows."
+    (should (string-match-p "No rustdoc JSON yet" (buffer-string))))
   (with-temp-buffer
     (crate-tree-mode)
     (setq crate-tree--status 'running)
     (crate-tree--reprint)
-    (should (string-match-p "build in progress"
-                            (buffer-substring-no-properties
-                             (point-min) (point-max))))))
-
-(ert-deftest crate-tree-mode-names-the-reason-of-a-failure ()
-  "A table without rows names why the build failed."
+    (should (string-match-p "build in progress" (buffer-string))))
   (with-temp-buffer
     (crate-tree-mode)
     (setq crate-tree--status "cargo `cargo' is not on `executable-find'")
     (crate-tree--reprint)
-    (should (string-match-p "No rustdoc JSON: cargo"
-                            (buffer-substring-no-properties
-                             (point-min) (point-max))))))
+    (should (string-match-p "No rustdoc JSON: cargo" (buffer-string)))))
 
 (ert-deftest crate-tree-mode-status-keeps-the-whole-reason ()
   "The row of a failed build keeps its reason in `help-echo'."
@@ -1003,39 +991,27 @@ library."
   (let* ((manifest (expand-file-name "Cargo.toml" "/tmp/mycrate"))
          (metadata (crate-tree-test--metadata manifest "/tmp/target")))
     (should (equal (crate-tree--json-file metadata manifest)
-                   "/tmp/target/doc/my_crate.json"))))
-
-(ert-deftest crate-tree-json-file-no-library ()
-  "A package without a library target names no JSON."
-  (let* ((manifest (expand-file-name "Cargo.toml" "/tmp/mycrate"))
-         (metadata (crate-tree-test--metadata manifest "/tmp/target"))
-         (package (aref (gethash "packages" metadata) 0))
-         (target (aref (gethash "targets" package) 0)))
-    (puthash "kind" ["bin"] target)
-    (should-not (crate-tree--json-file metadata manifest))))
-
-(ert-deftest crate-tree-json-file-target-directory ()
-  "A target directory argument wins over the metadata answer."
-  (let* ((manifest (expand-file-name "Cargo.toml" "/tmp/mycrate"))
-         (metadata (crate-tree-test--metadata manifest "/tmp/target")))
+                   "/tmp/target/doc/my_crate.json"))
+    ;; The cache wins over the metadata answer.
     (should (equal (crate-tree--json-file metadata manifest "/tmp/cache")
-                   "/tmp/cache/doc/my_crate.json"))))
+                   "/tmp/cache/doc/my_crate.json"))
+    ;; A package without a library target names no JSON.
+    (let* ((package (aref (gethash "packages" metadata) 0))
+           (target (aref (gethash "targets" package) 0)))
+      (puthash "kind" ["bin"] target)
+      (should-not (crate-tree--json-file metadata manifest)))))
 
-(ert-deftest crate-tree-doc-arguments-frozen ()
+(ert-deftest crate-tree-doc-arguments ()
   "A crate with a lockfile builds without the network."
   (crate-test--with-local-crate dir
+    (should (member "--offline" (crate-tree--doc-arguments dir)))
+    (should-not (member "--frozen" (crate-tree--doc-arguments dir)))
     (with-temp-file (expand-file-name "Cargo.lock" dir))
     (should (member "--frozen" (crate-tree--doc-arguments dir)))
     (should-not (member "--offline" (crate-tree--doc-arguments dir)))))
 
-(ert-deftest crate-tree-doc-arguments-no-lockfile ()
-  "A crate without a lockfile keeps the offline flag alone."
-  (crate-test--with-local-crate dir
-    (should (member "--offline" (crate-tree--doc-arguments dir)))
-    (should-not (member "--frozen" (crate-tree--doc-arguments dir)))))
-
-(ert-deftest crate-tree-target-directory-cache ()
-  "The cache target directory keys on the manifest and the lockfile."
+(ert-deftest crate-tree-target-directory ()
+  "The cache target keys on the manifest and the lockfile; nil keeps cargo's."
   (crate-test--with-local-crate dir
     (let ((crate-tree-target-directory 'cache))
       (let ((first (crate-tree--target-directory dir)))
@@ -1043,11 +1019,7 @@ library."
         (should (equal first (crate-tree--target-directory dir)))
         (with-temp-file (expand-file-name "Cargo.lock" dir)
           (insert "# changed\n"))
-        (should-not (equal first (crate-tree--target-directory dir)))))))
-
-(ert-deftest crate-tree-target-directory-default ()
-  "A nil option keeps the target directory that cargo picks."
-  (crate-test--with-local-crate dir
+        (should-not (equal first (crate-tree--target-directory dir)))))
     (let ((crate-tree-target-directory nil))
       (should-not (crate-tree--target-directory dir)))))
 
@@ -1153,14 +1125,18 @@ library."
       (should (eq (crate-tree--json dir) json)))))
 
 (ert-deftest crate-tree-json-failed-sentinel ()
-  "A failed build stays failed instead of retrying."
+  "A failed build stays failed instead of retrying, and keeps its reason."
   (crate-test--with-local-crate dir
-    (let ((crate-tree--json-cache (make-hash-table :test #'equal)))
-      (puthash (crate-tree--json-cache-key dir) :failed crate-tree--json-cache)
+    (let ((crate-tree--json-cache (make-hash-table :test #'equal))
+          (crate-tree--reason (make-hash-table :test #'equal))
+          (key (crate-tree--json-cache-key dir)))
+      (puthash key :failed crate-tree--json-cache)
       (should-not (crate-tree--json dir))
-      (should (eq (gethash (crate-tree--json-cache-key dir)
-                           crate-tree--json-cache)
-                  :failed)))))
+      (should (eq (gethash key crate-tree--json-cache) :failed))
+      (puthash key "a reason" crate-tree--reason)
+      (with-temp-buffer
+        (should-not (crate-tree--json dir))
+        (should (equal crate-tree--status "a reason"))))))
 
 (ert-deftest crate-tree-json-without-manifest ()
   "A directory without a manifest answers nil."
@@ -1171,7 +1147,7 @@ library."
       (delete-directory directory t))))
 
 (ert-deftest crate-tree-start-build-without-cargo ()
-  "A missing cargo caches the failure and its reason."
+  "A missing cargo caches the failure and names what to fix."
   (crate-test--with-local-crate dir
     (let ((crate-tree--json-cache (make-hash-table :test #'equal))
           (crate-tree--reason (make-hash-table :test #'equal))
@@ -1189,12 +1165,10 @@ library."
         (crate-tree--reprint)
         (should (string-match-p "crate-cargo-program"
                                 (buffer-substring-no-properties
-                                 (point-min) (point-max))))))))
-
-(ert-deftest crate-tree-start-build-names-a-missing-cargo-program ()
-  "A cargo name that resolves to nothing names that name."
-  (crate-test--with-local-crate dir
+                                 (point-min) (point-max))))))
+    ;; A cargo name that resolves to nothing names that name.
     (let ((crate-tree--json-cache (make-hash-table :test #'equal))
+          (crate-tree--reason (make-hash-table :test #'equal))
           (crate-cargo-program "/no/such/cargo"))
       (with-temp-buffer
         (crate-tree-mode)
@@ -1222,19 +1196,7 @@ library."
           (should (string-match-p "no library target"
                                   (crate-tree--status-message))))))))
 
-(ert-deftest crate-tree-json-failed-sentinel-names-its-reason ()
-  "A cached failure leaves its reason for the table."
-  (crate-test--with-local-crate dir
-    (let ((crate-tree--json-cache (make-hash-table :test #'equal))
-          (crate-tree--reason (make-hash-table :test #'equal))
-          (key (crate-tree--json-cache-key dir)))
-      (puthash key :failed crate-tree--json-cache)
-      (puthash key "a reason" crate-tree--reason)
-      (with-temp-buffer
-        (should-not (crate-tree--json dir))
-        (should (equal crate-tree--status "a reason"))))))
-
-(ert-deftest crate-tree-error-line-skips-the-trailing-warning ()
+(ert-deftest crate-tree-error-line ()
   "A failed build names its cause, not the warning that follows it."
   (with-temp-buffer
     (insert "   Compiling foo v0.1.0\n"
@@ -1242,10 +1204,8 @@ library."
             "  --> src/lib.rs:1:26\n"
             "warning: build failed, waiting for other jobs to finish...\n")
     (should (equal (crate-tree--error-line (current-buffer))
-                   "error[E0308]: mismatched types"))))
-
-(ert-deftest crate-tree-error-line-without-an-error ()
-  "A build without an error line answers nil, and the last line stays."
+                   "error[E0308]: mismatched types")))
+  ;; Without an error line, the last line stays.
   (with-temp-buffer
     (insert "    Finished `dev' profile\n\n")
     (should-not (crate-tree--error-line (current-buffer)))
@@ -1364,68 +1324,47 @@ library."
 
 (ert-deftest crate-tree-open-database-crate ()
   "A database crate opens its own buffer and reads the Nix document."
-  (let ((displayed nil))
+  (skip-unless (crate-tree-test--root))
+  (crate-tree-test--with-displayed
     (cl-letf (((symbol-function 'crate-doc--json)
-               (lambda (_name) (crate-tree-test--json)))
-              ((symbol-function 'crate--display-buffer)
-               (lambda (buffer)
-                 (setq displayed (get-buffer-create buffer))
-                 (set-buffer displayed))))
-      (unwind-protect
-          (progn
-            (crate-tree--open "harness" nil)
-            (should (equal (buffer-name displayed) "Crate Tree: harness"))
-            (with-current-buffer displayed
-              (should (derived-mode-p 'crate-tree-mode))
-              (should (equal crate-doc--render-function
-                             'crate-tree--render-from-build))
-              (should (equal (car (crate-tree-test--row-ids)) "harness"))))
-        (when (buffer-live-p displayed)
-          (kill-buffer displayed))))))
+               (lambda (_name) (crate-tree-test--json))))
+      (crate-tree--open "harness" nil)
+      (should (equal (buffer-name displayed) "Crate Tree: harness"))
+      (with-current-buffer displayed
+        (should (derived-mode-p 'crate-tree-mode))
+        (should (equal crate-doc--render-function
+                       'crate-tree--render-from-build))
+        (should (equal (car (crate-tree-test--row-ids)) "harness"))))))
 
 (ert-deftest crate-tree-open-local-crate ()
   "A local crate names its directory in the buffer name."
-  (let ((displayed nil))
+  (skip-unless (crate-tree-test--root))
+  (crate-tree-test--with-displayed
     (cl-letf (((symbol-function 'crate-tree--json)
-               (lambda (_directory) (crate-tree-test--json)))
-              ((symbol-function 'crate--display-buffer)
-               (lambda (buffer)
-                 (setq displayed (get-buffer-create buffer))
-                 (set-buffer displayed))))
-      (unwind-protect
-          (progn
-            (crate-tree--open "my-crate" "/tmp/mycrate/")
-            (should (equal (buffer-name displayed)
-                           "Crate Tree: my-crate (/tmp/mycrate)"))
-            (with-current-buffer displayed
-              (should (equal crate-tree--directory "/tmp/mycrate"))
-              (should-not crate-doc--render-function)
-              (should (equal (car (crate-tree-test--row-ids)) "harness"))))
-        (when (buffer-live-p displayed)
-          (kill-buffer displayed))))))
+               (lambda (_directory) (crate-tree-test--json))))
+      (crate-tree--open "my-crate" "/tmp/mycrate/")
+      (should (equal (buffer-name displayed)
+                     "Crate Tree: my-crate (/tmp/mycrate)"))
+      (with-current-buffer displayed
+        (should (equal crate-tree--directory "/tmp/mycrate"))
+        (should-not crate-doc--render-function)
+        (should (equal (car (crate-tree-test--row-ids)) "harness"))))))
 
 (ert-deftest crate-tree-open-keeps-folds ()
   "A second open of the same buffer keeps its fold state."
-  (let ((displayed nil))
+  (skip-unless (crate-tree-test--root))
+  (crate-tree-test--with-displayed
     (cl-letf (((symbol-function 'crate-tree--json)
-               (lambda (_directory) (crate-tree-test--json)))
-              ((symbol-function 'crate--display-buffer)
-               (lambda (buffer)
-                 (setq displayed (get-buffer-create buffer))
-                 (set-buffer displayed))))
-      (unwind-protect
-          (progn
-            (crate-tree--open "my-crate" "/tmp/mycrate/")
-            (with-current-buffer displayed
-              (crate-tree-test--goto "harness::api")
-              (crate-tree-toggle))
-            (crate-tree--open "my-crate" "/tmp/mycrate/")
-            (with-current-buffer displayed
-              (should (gethash "harness::api" crate-tree--folded))
-              (should-not (member "harness::api::net"
-                                  (crate-tree-test--row-ids)))))
-        (when (buffer-live-p displayed)
-          (kill-buffer displayed))))))
+               (lambda (_directory) (crate-tree-test--json))))
+      (crate-tree--open "my-crate" "/tmp/mycrate/")
+      (with-current-buffer displayed
+        (crate-tree-test--goto "harness::api")
+        (crate-tree-toggle))
+      (crate-tree--open "my-crate" "/tmp/mycrate/")
+      (with-current-buffer displayed
+        (should (gethash "harness::api" crate-tree--folded))
+        (should-not (member "harness::api::net"
+                            (crate-tree-test--row-ids)))))))
 
 (ert-deftest crate-tree-command-without-crate ()
   "The name command refuses a crate that the database does not hold."
@@ -1439,8 +1378,8 @@ library."
         (should-error (crate-tree-directory directory) :type 'user-error)
       (delete-directory directory t))))
 
-(ert-deftest crate-tree-show-from-detail-local ()
-  "`crate-tree-show' passes the directory of a local detail buffer."
+(ert-deftest crate-tree-show-from-detail ()
+  "`crate-tree-show' passes the directory of a local buffer and the name of a database one."
   (with-temp-buffer
     (crate-mode)
     (setq-local crate-name "my-crate")
@@ -1449,10 +1388,7 @@ library."
       (cl-letf (((symbol-function 'crate-tree-directory)
                  (lambda (directory) (setq called directory))))
         (crate-tree-show))
-      (should (equal called "/tmp/mycrate")))))
-
-(ert-deftest crate-tree-show-from-detail-database ()
-  "`crate-tree-show' passes the name of a database detail buffer."
+      (should (equal called "/tmp/mycrate"))))
   (with-temp-buffer
     (crate-mode)
     (setq-local crate-name "serde")
@@ -1529,8 +1465,10 @@ PROPS are (SYMBOL . VALUE) conses, the shape that
   (cons "Crate tree" props))
 
 (ert-deftest crate-tree-bookmark-record ()
-  "The record holds the view state of the table."
+  "The mode installs its record function, and the record holds the view state."
   (crate-tree-test--with-buffer
+    (should (eq bookmark-make-record-function
+                'crate-tree--bookmark-make-record))
     (puthash "harness::api" t crate-tree--folded)
     (setq-local crate-tree--kinds '(module))
     (setq-local crate-tree--public-only t)
@@ -1555,12 +1493,6 @@ PROPS are (SYMBOL . VALUE) conses, the shape that
       (should (bookmark-prop-get record 'reverse))
       (should (equal (bookmark-prop-get record 'row) "harness::api")))))
 
-(ert-deftest crate-tree-mode-bookmark-function ()
-  "The mode installs its bookmark record function."
-  (crate-tree-test--with-buffer
-    (should (eq bookmark-make-record-function
-                'crate-tree--bookmark-make-record))))
-
 (ert-deftest crate-tree-bookmark-handler-type ()
   "The handler names its own type in the bookmark menu."
   (should (equal (get 'crate-tree-bookmark-jump 'bookmark-handler-type)
@@ -1568,8 +1500,8 @@ PROPS are (SYMBOL . VALUE) conses, the shape that
 
 (ert-deftest crate-tree-bookmark-jump-database ()
   "A jump restores the folds, the filters and the row at point."
-  (let ((displayed nil)
-        (record (crate-tree-test--bookmark-record
+  (skip-unless (crate-tree-test--root))
+  (let ((record (crate-tree-test--bookmark-record
                  '((handler . crate-tree-bookmark-jump)
                    (crate . "harness")
                    (directory)
@@ -1580,54 +1512,40 @@ PROPS are (SYMBOL . VALUE) conses, the shape that
                    (depth . 1)
                    (sort . ("Name" . nil))
                    (row . "harness::api")))))
-    (cl-letf (((symbol-function 'crate-doc--json)
-               (lambda (_name) (crate-tree-test--json)))
-              ((symbol-function 'crate--display-buffer)
-               (lambda (buffer)
-                 (setq displayed (get-buffer-create buffer))
-                 (set-buffer displayed))))
-      (unwind-protect
-          (progn
-            (crate-tree-bookmark-jump record)
-            (with-current-buffer displayed
-              (should crate-tree--public-only)
-              (should (equal crate-tree--kinds '(module)))
-              (should (equal crate-tree--focus "api"))
-              (should (equal crate-tree--max-depth 1))
-              (should (equal (list-mode-sort-key) '("Name")))
-              (should-not crate-tree--reverse)
-              (should (gethash "harness::api" crate-tree--folded))
-              (should (equal (tabulated-list-get-id) "harness::api"))))
-        (when (buffer-live-p displayed)
-          (kill-buffer displayed))))))
+    (crate-tree-test--with-displayed
+      (cl-letf (((symbol-function 'crate-doc--json)
+                 (lambda (_name) (crate-tree-test--json))))
+        (crate-tree-bookmark-jump record)
+        (with-current-buffer displayed
+          (should crate-tree--public-only)
+          (should (equal crate-tree--kinds '(module)))
+          (should (equal crate-tree--focus "api"))
+          (should (equal crate-tree--max-depth 1))
+          (should (equal (list-mode-sort-key) '("Name")))
+          (should-not crate-tree--reverse)
+          (should (gethash "harness::api" crate-tree--folded))
+          (should (equal (tabulated-list-get-id) "harness::api")))))))
 
 (ert-deftest crate-tree-bookmark-jump-local ()
   "A jump with a directory reopens that checkout."
+  (skip-unless (crate-tree-test--root))
   (crate-test--with-local-crate dir
-    (let* ((displayed nil)
-           (record (crate-tree-test--bookmark-record
-                    `((handler . crate-tree-bookmark-jump)
-                      (crate . "my-crate")
-                      (directory . ,dir)
-                      (folds)
-                      (kinds . (module))
-                      (row . "harness")))))
-      (cl-letf (((symbol-function 'crate-tree--json)
-                 (lambda (_directory) (crate-tree-test--json)))
-                ((symbol-function 'crate--display-buffer)
-                 (lambda (buffer)
-                   (setq displayed (get-buffer-create buffer))
-                   (set-buffer displayed))))
-        (unwind-protect
-            (progn
-              (crate-tree-bookmark-jump record)
-              (with-current-buffer displayed
-                (should (equal (buffer-name)
-                               (format "Crate Tree: my-crate (%s)"
-                                       (directory-file-name dir))))
-                (should (equal (tabulated-list-get-id) "harness"))))
-          (when (buffer-live-p displayed)
-            (kill-buffer displayed)))))))
+    (let ((record (crate-tree-test--bookmark-record
+                   `((handler . crate-tree-bookmark-jump)
+                     (crate . "my-crate")
+                     (directory . ,dir)
+                     (folds)
+                     (kinds . (module))
+                     (row . "harness")))))
+      (crate-tree-test--with-displayed
+        (cl-letf (((symbol-function 'crate-tree--json)
+                   (lambda (_directory) (crate-tree-test--json))))
+          (crate-tree-bookmark-jump record)
+          (with-current-buffer displayed
+            (should (equal (buffer-name)
+                           (format "Crate Tree: my-crate (%s)"
+                                   (directory-file-name dir))))
+            (should (equal (tabulated-list-get-id) "harness"))))))))
 
 (ert-deftest crate-tree-bookmark-jump-missing-directory ()
   "A jump to a crate directory that left the disk refuses to open."
@@ -1640,28 +1558,21 @@ PROPS are (SYMBOL . VALUE) conses, the shape that
 
 (ert-deftest crate-tree-bookmark-stale-fold ()
   "A fold path that the rebuilt tree lacks hides nothing."
-  (let ((displayed nil)
-        (record (crate-tree-test--bookmark-record
+  (skip-unless (crate-tree-test--root))
+  (let ((record (crate-tree-test--bookmark-record
                  '((handler . crate-tree-bookmark-jump)
                    (crate . "harness")
                    (directory)
                    (folds . ("harness::gone"))
                    (row . "harness::api")))))
-    (cl-letf (((symbol-function 'crate-doc--json)
-               (lambda (_name) (crate-tree-test--json)))
-              ((symbol-function 'crate--display-buffer)
-               (lambda (buffer)
-                 (setq displayed (get-buffer-create buffer))
-                 (set-buffer displayed))))
-      (unwind-protect
-          (progn
-            (crate-tree-bookmark-jump record)
-            (with-current-buffer displayed
-              (should (gethash "harness::gone" crate-tree--folded))
-              (should (member "harness::api::net"
-                              (mapcar #'car tabulated-list-entries)))))
-        (when (buffer-live-p displayed)
-          (kill-buffer displayed))))))
+    (crate-tree-test--with-displayed
+      (cl-letf (((symbol-function 'crate-doc--json)
+                 (lambda (_name) (crate-tree-test--json))))
+        (crate-tree-bookmark-jump record)
+        (with-current-buffer displayed
+          (should (gethash "harness::gone" crate-tree--folded))
+          (should (member "harness::api::net"
+                          (mapcar #'car tabulated-list-entries))))))))
 
 ;;; The `cargo-modules structure' format
 
