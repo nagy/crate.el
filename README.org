@@ -13,14 +13,13 @@ Optional on-demand rustdoc builds via Nix for module tree display.
 - =M-x find-crate= with completion, Marginalia annotations, and Embark actions
 - =M-x crate-visit-directory= shows a local crate from its
   =Cargo.toml=, with no database and no crates.io row
-- The homepage, repository and documentation URL of a detail buffer are
-  clickable links, unless =crate-goto-address= is nil
-- The detail buffer is a tree of =magit-section= sections, so it folds,
-  highlights and moves like a Magit buffer, and
-  =crate-detail-sections-hook= decides which sections appear
-- A refresh keeps point on the same line, and every window that shows
-  the buffer keeps its own line
-- =M-x crate-browse-crates= tabulated list view with sorting and bookmarks
+- The homepage, repository and documentation fields are typed URLs, so
+  =RET= opens them, and =crate-goto-address= also links the URLs in a
+  description unless it is nil
+- The detail buffer prints a =list-mode= detail map: fields align,
+  sections fold and count their entries, and values carry their type
+- A refresh keeps point on the same section and keeps the folded sections
+- =M-x crate-browse-crates= =list-mode= table with sorting and bookmarks
 - The Version column sorts as semver (=1.9.0= before =1.10.0=, a
   pre-release before its release) and the columns fit the window;
   ={=/=}= resize one by hand
@@ -28,7 +27,7 @@ Optional on-demand rustdoc builds via Nix for module tree display.
   =mouse-3= opens a menu, one click only selects a row
 - Export the visible rows as =Cargo.toml= dependency lines (=e c=)
   or as a Markdown table (=e m=)
-- A table bookmark keeps the sort key and the column widths
+- A table bookmark keeps the sort key and the manual column width changes
 - Redirect crates.io URLs to =find-crate= via =browse-url= handler
 - Org link type: =crate:=
 - Optional Evil layer: motion, fold, copy and export keys in the table
@@ -70,57 +69,53 @@ key.  The evil motions stay untouched.
   quits the window, =gr= refreshes and =r= or =R= refreshes without a
   confirmation.  A visual line selection followed by =y= copies one
   dependency line per selected row.
-- In a detail buffer: =RET= opens the link at point, =TAB= folds the
-  section at point, =c= opens crates.io, =y= and =Y= copy a dependency
-  line, =q= quits the window, =gr= refreshes.  =zc=, =zo= and =za=
-  fold the sections, because the buffer is a =magit-section= tree.
+- In a detail buffer: =RET= opens the typed value at point, =TAB=
+  folds the section at point, =c= opens crates.io, =y= and =Y= copy a
+  dependency line, =q= quits the window, =gr= refreshes.  =zc=, =zo=
+  and =za= fold the sections, because the detail buffer is a
+  =magit-section= tree.
 
 * Crate details
 
-=M-x find-crate= opens the detail buffer.  The buffer is a tree of
-=magit-section= sections, so it answers like a Magit buffer: =TAB=
-folds or unfolds the section at point, =n= and =p= move between
-sections, =^= goes to the parent section, and =1= to =4= show that many
-levels.  Every module of the module tree is a section of its own.  A
-refresh keeps the folded sections and the line of point.
+=M-x find-crate= opens the detail buffer.  The buffer prints a
+=list-detail-mode= map, so it answers like a detail buffer of the
+=list-mode= package: fields align in one column, =TAB= folds or unfolds
+an entry section, =n= and =p= move between lines, =^= goes to the
+parent section, and =1= to =4= show that many levels.  A refresh keeps
+the folded sections and the section of point.
 
-`crate-detail-sections-hook' lists the functions that insert the
-sections, in display order, and `crate-detail-fields' does the same for
-the field lines.  Drop an entry to drop a section, or reorder the
-entries to reorder them:
+The fields come from `crate-detail-fields', in that order.  The
+sections below them are fixed: Dependencies, Dependents, Modules and
+Structure.  The module tree nests a section for every module and an
+item for every leaf.  A Dependents section stops at
+`crate-dependents-limit' and ends with an ellipsis line when it cut
+the list.
 
-#+begin_src elisp
-  (setopt crate-detail-sections-hook
-          '(crate-insert-fields
-            crate-insert-dependents
-            crate-insert-dependencies))
-#+end_src
-
-A dependency name and the URL fields are links, so =RET= on a
-dependency opens it and =RET= on a URL opens the browser.  =w= copies a
-=Cargo.toml= dependency line.
+A dependency name, a dependent name, the URL fields and the local Path
+field are typed values: =RET= on a dependency opens its crate buffer,
+=RET= on a URL opens the browser and =RET= on a Path opens the file.
+=w= copies a =Cargo.toml= dependency line.
 
 * Short links
 
 A long store path and a long URL can print short.  Both shortenings
 come from another package, and both stay optional.
 
-With tired loaded, =tired-shorten-path= applies
-=tired-shorthand-rules= to a printed path, so a Path field follows the
-rule that the reader sets for a Dired target.  With buffer-url loaded,
-=buffer-url-pretty-print= strips the scheme and applies
-=buffer-url-shorten-alist= to a printed URL:
+The value layer of =list-mode= prints a path through
+=tired-shorten-path=, so a Path field goes through
+=tired-shorthand-rules= when tired is loaded.  It prints a URL through
+=buffer-url-pretty-print=, so a URL field goes through
+=buffer-url-shorten-alist= when buffer-url is loaded:
 
 #+begin_src elisp
   (setopt buffer-url-shorten-alist
           '(("github.com/example/" . "example/")))
 #+end_src
 
-A shortened URL becomes a link button, because =goto-address-mode=
-needs a scheme in the text.  The buffer text keeps the real value in a
-text property, so =thing-at-point=, Embark and every command still
-reach the real path and the real URL.  A reader without either package
-sees the full value.
+The text keeps the real value in the =list-value= text property, so
+=thing-at-point=, Embark and every command still reach the real path
+and the real URL.  A reader without either package sees the full
+value.
 
 * Local crates
 
@@ -159,18 +154,20 @@ The =e= prefix exports the visible rows: =e c= writes
 writes a Markdown table.  An export follows the current sort and
 the filter.
 
-A narrow window shrinks the columns instead of pushing the
-description off the screen.  A table larger than
+The table derives from =list-mode=, so the columns fit the window
+instead of pushing the description off the screen, and ={=/=}= resize
+one column by hand.  A table larger than
 =crate-browse-refit-max-entries= keeps its widths, because a reprint
-of a full crates.io dump on every resize would stall.  Set =crate-display-buffer-action= to
-=crate--other-window-action= to open every crate beside the buffer
-that you started from.
+of a full crates.io dump on every resize would stall.  Set
+=crate-display-buffer-action= to =crate--other-window-action= to open
+every crate beside the buffer that you started from.  =d= opens the
+same detail buffer as =RET=.
 
 * Crate tree
 
 =M-x crate-tree= shows the item structure of a crate from the
 database, and =M-x crate-tree-directory= shows the structure of a
-local crate.  In a detail buffer, =S= or the =Structure= button opens
+local crate.  In a detail buffer, =S= or the =Structure= link opens
 the same table, and =S= on a browse row opens the tree of that row.
 
 The table holds one row per item: name, kind, visibility, file and

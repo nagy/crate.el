@@ -33,6 +33,18 @@
 ;; skips, so pull it in by name.
 (require 'crate-test-helper)
 
+(defun crate-test--browse-row (name &rest props)
+  "Return a browse row for crate NAME with PROPS."
+  (crate-browse--entry name (apply #'crate-test--data-hash :name name props)))
+
+(defun crate-test--browse-print (&rest rows)
+  "Install and print browse ROWS in the current table buffer."
+  (list-mode-set-rows rows))
+
+(defun crate-test--browse-keys ()
+  "Return the keys of the printed browse rows in display order."
+  (mapcar #'list-row-key (mapcar #'car (list-mode-visible-rows))))
+
 
 ;;; Unit tests
 
@@ -318,8 +330,8 @@ Covers `crate--list' across nil -> db1 -> db2 switches."
             (should (string-match-p "tokio" content))
             (should (string-match-p "axum" content))))))))
 
-(ert-deftest crate-mode-dependents-heading-marks-a-cut-list ()
-  "A truncated Dependents heading carries a plus sign."
+(ert-deftest crate-mode-dependents-lists-only-the-limit ()
+  "A truncated Dependents section lists only `crate-dependents-limit' names."
   (let ((crate--data-cache (make-hash-table :test 'equal))
         (crate-dependents-limit 2)
         (crate-doc-enable nil)
@@ -334,7 +346,8 @@ Covers `crate--list' across nil -> db1 -> db2 switches."
               (setq-local crate-data (crate--crate "serde"))
               (crate--render)
               (goto-char (point-min))
-              (should (search-forward "Dependents (2+)" nil t))
+              (should (search-forward "Dependents (3)" nil t))
+              (should (search-forward "more dependents not shown" nil t))
               (should-not (search-forward "gamma" nil t)))))
       (delete-file tmpfile))))
 
@@ -469,8 +482,11 @@ Covers `crate--list' across nil -> db1 -> db2 switches."
               (with-current-buffer buf
                 (should (eq major-mode 'crate-mode))
                 (let ((first-content (buffer-string)))
+                  ;; A stale local path from a reused buffer is cleared.
+                  (setq-local crate-local-path "/tmp/stale")
                   ;; Second visit must not error and must not duplicate.
                   (find-crate "serde")
+                  (should-not crate-local-path)
                   (should (equal (buffer-string) first-content))))
               (kill-buffer buf))))
       (delete-file tmpfile))))
@@ -551,9 +567,10 @@ Covers `crate--list' across nil -> db1 -> db2 switches."
           (should (eq revert-buffer-function #'crate--revert))
           (should (eq bookmark-make-record-function
                      #'crate--bookmark-make-record-function))
-          ;; Render fills the buffer and makes it read-only.
+          ;; Render fills the buffer, makes it read-only and clears modified.
           (crate--render)
           (should buffer-read-only)
+          (should-not (buffer-modified-p))
           (should (string-match-p "test-crate" (buffer-string)))
           (should (string-match-p "A test crate" (buffer-string)))
           (should (string-match-p "12.3M" (buffer-string)))
@@ -581,29 +598,39 @@ Covers `crate--list' across nil -> db1 -> db2 switches."
             (should (equal (buffer-string) first))))))))
 ;;; Faces
 
-(ert-deftest crate-font-lock-keywords-structure ()
-  "`crate-font-lock-keywords' contains entries for all expected fields."
-  (should (listp crate-font-lock-keywords))
-  ;; Field labels, crate name, URLs, date, id.
-  (should (>= (length crate-font-lock-keywords) 5))
-  ;; Each entry references a quoted face symbol: a crate face, or the
-  ;; `magit-section-heading', `magit-section-child-count' or `default'
-  ;; face that the renderer leans on.
-  (dolist (entry crate-font-lock-keywords)
-    (let* ((highlight (cadr entry))
-           (face-form (cadr highlight))
-           (face (cadr face-form)))
-      (should (eq (car-safe face-form) 'quote))
-      (should (or (memq face '(magit-section-heading
-                               magit-section-child-count
-                               default))
-                  (string-prefix-p "crate-" (symbol-name face)))))))
+(ert-deftest crate-detail-map-uses-typed-values ()
+  "`crate--detail-map' returns ordered fields and typed values."
+  (let ((crate--data-cache (make-hash-table :test 'equal)))
+    (cl-letf (((symbol-function 'crate--deps) #'ignore)
+              ((symbol-function 'crate--dependents) #'ignore)
+              ((symbol-function 'crate-doc--json) #'ignore))
+      (let* ((data (crate-test--data-hash
+                    :name "test-crate"
+                    :homepage "https://example.com"
+                    :latest_version "1.2.3"
+                    :downloads 1500000))
+             (map (crate--detail-map "test-crate" data nil)))
+        (should (equal (mapcar #'car map)
+                       '("Name" "Description" "Homepage" "Repository"
+                         "Documentation" "Version" "License" "Downloads"
+                         "Updated" "Structure")))
+        (should (eq (type-of (cdr (assoc "Homepage" map))) 'url))
+        (should (eq (type-of (cdr (assoc "Documentation" map))) 'url))
+        (should (equal (substring-no-properties
+                        (cdr (assoc "Version" map)))
+                       "1.2.3"))
+        (should (eq (get-text-property
+                     0 'face (cdr (assoc "Version" map)))
+                    'crate-version))
+        (should (equal (substring-no-properties
+                        (cdr (assoc "Downloads" map)))
+                       "1.5M"))))))
 
 (ert-deftest crate-face-definitions ()
   "All custom faces are defined and inherit from known faces."
   (dolist (face '(crate-name-face crate-url crate-date
                                   crate-id crate-version crate-license
-                                  crate-description crate-field-label))
+                                  crate-description))
     (should (facep face))
     (should (face-attribute face :inherit))))
 
@@ -636,30 +663,29 @@ Covers `crate--list' across nil -> db1 -> db2 switches."
 ;;; Browse mode
 
 (ert-deftest crate-browse-entry ()
-  "`crate-browse--entry' returns a proper tabulated-list entry."
+  "`crate-browse--entry' returns a list-mode row for the crate."
   (let ((data (crate-test--data-hash :description "A test crate"
                                      :latest_version "1.0.188")))
-    (let ((entry (crate-browse--entry "test-crate" data)))
-      (should (equal (car entry) "test-crate"))
-      (let ((cols (cadr entry)))
-        (should (equal (aref cols 0) "test-crate"))
-        (should (equal (aref cols 1) "1.0.188"))
-        (should (equal (aref cols 2) "A test crate"))))))
+    (let* ((row (crate-browse--entry "test-crate" data))
+           (cols (crate-browse-row-cells row)))
+      (should (equal (list-row-key row) "test-crate"))
+      (should (equal (aref cols 0) "test-crate"))
+      (should (equal (aref cols 1) "1.0.188"))
+      (should (equal (aref cols 2) "A test crate")))))
 
 (ert-deftest crate-browse-url-at-point ()
   "Any cell of a row answers the crates.io URL of its crate."
-  (let ((data (crate-test--data-hash :latest_version "1.0.0"
-                                     :description "framework")))
-    (with-temp-buffer
-      (crate-browse-mode)
-      (setq tabulated-list-entries (list (crate-browse--entry "serde" data)))
-      (tabulated-list-print)
-      (dolist (text '("serde" "framework"))
-        (goto-char (point-min))
-        (should (search-forward text nil t))
-        (goto-char (match-beginning 0))
-        (should (equal (thing-at-point 'url t)
-                       (concat crate--crates-io-url "serde")))))))
+  (with-temp-buffer
+    (crate-browse-mode)
+    (crate-test--browse-print
+     (crate-test--browse-row "serde" :latest_version "1.0.0"
+                             :description "framework"))
+    (dolist (text '("serde" "framework"))
+      (goto-char (point-min))
+      (should (search-forward text nil t))
+      (goto-char (match-beginning 0))
+      (should (equal (thing-at-point 'url t)
+                     (concat crate--crates-io-url "serde"))))))
 
 (ert-deftest crate-browse-keymap ()
   "The table keymap binds the row commands."
@@ -675,33 +701,36 @@ Covers `crate--list' across nil -> db1 -> db2 switches."
               #'crate-browse-export-cargo))
   (should (eq (lookup-key crate-browse-export-map "m")
               #'crate-browse-export-markdown))
+  (should (eq (lookup-key crate-browse-mode-map (kbd "}"))
+              #'list-mode-widen-column))
+  (should (eq (lookup-key crate-browse-mode-map (kbd "{"))
+              #'list-mode-narrow-column))
   ;; One click selects a row, so `follow-link' answers nil.
-  (should-not (crate-browse--click-selects-row (list 'mouse-1 nil)))
-  (should (eq (lookup-key crate-browse-mode-map [follow-link])
-              #'crate-browse--click-selects-row)))
+  (should-not (list-mode--click-selects-row (list 'mouse-1 nil))))
 
 (ert-deftest crate-browse-entries ()
-  "`crate-browse--entries' generates entries from `crate--list'."
+  "`crate-browse--entries' generates rows from `crate--list'."
   (let* ((table (crate-test--crate-table
                  '("htop" :description "process viewer")
                  '("neovim" :description "text editor")))
          (crate--data-cache (make-hash-table :test 'equal)))
     (puthash (list 'data crate-data-path) table crate--data-cache)
-    (let ((entries (crate-browse--entries)))
-      (should (= (length entries) 2))
-      (should (assoc "htop" entries))
-      (should (assoc "neovim" entries)))))
+    (let ((rows (crate-browse--entries)))
+      (should (= (length rows) 2))
+      (should (equal (mapcar #'list-row-key rows)
+                     '("htop" "neovim"))))))
 
 (ert-deftest crate-browse-entries-sorted ()
-  "`crate-browse--entries' returns entries sorted by name (stable order)."
+  "`crate-browse--entries' returns rows sorted by name (stable order)."
   (let* ((table (crate-test--crate-table
                  '("htop" :description "process viewer")
                  '("ahash" :description "hash")
                  '("neovim" :description "text editor")))
          (crate--data-cache (make-hash-table :test 'equal)))
     (puthash (list 'data crate-data-path) table crate--data-cache)
-    (let ((entries (crate-browse--entries)))
-      (should (equal (mapcar #'car entries) '("ahash" "htop" "neovim"))))))
+    (let ((rows (crate-browse--entries)))
+      (should (equal (mapcar #'list-row-key rows)
+                     '("ahash" "htop" "neovim"))))))
 
 (ert-deftest crate-browse-entries-filter ()
   "`crate-browse--entries' filters by name-list."
@@ -710,18 +739,19 @@ Covers `crate--list' across nil -> db1 -> db2 switches."
                  '("neovim" :description "text editor")))
          (crate--data-cache (make-hash-table :test 'equal)))
     (puthash (list 'data crate-data-path) table crate--data-cache)
-    (let ((entries (crate-browse--entries '("htop"))))
-      (should (= (length entries) 1))
-      (should (assoc "htop" entries)))))
+    (let ((rows (crate-browse--entries '("htop"))))
+      (should (= (length rows) 1))
+      (should (equal (list-row-key (car rows)) "htop")))))
 
 (ert-deftest crate-browse-current-name ()
-  "`crate-browse--current-name' returns the entry at point."
+  "`crate-browse--current-name' returns the row key at point."
   (with-temp-buffer
     (crate-browse-mode)
-    (setq tabulated-list-entries
-          (list (list "htop" ["htop" "3.0" "process viewer"])
-                (list "neovim" ["neovim" "0.10" "text editor"])))
-    (tabulated-list-print)
+    (crate-test--browse-print
+     (crate-test--browse-row "htop" :latest_version "3.0"
+                             :description "process viewer")
+     (crate-test--browse-row "neovim" :latest_version "0.10"
+                             :description "text editor"))
     (goto-char (point-min))
     (should (equal (crate-browse--current-name) "htop"))))
 
@@ -744,7 +774,8 @@ Covers `crate--list' across nil -> db1 -> db2 switches."
       (should (equal (alist-get 'name-prefix rec) "serde"))
       ;; The table state travels too.
       (should (equal (alist-get 'sort-key rec) '("Crate")))
-      (should (equal (alist-get 'widths rec) '(40 12 0)))
+      (should (assq 'width-deltas rec))
+      (should-not (alist-get 'width-deltas rec))
       (should (eq (alist-get 'handler rec) 'crate-browse--bookmark-jump))))
   ;; A nil prefix shows the whole table.
   (with-temp-buffer
@@ -756,39 +787,47 @@ Covers `crate--list' across nil -> db1 -> db2 switches."
       (should-not (alist-get 'name-prefix rec)))))
 
 (ert-deftest crate-browse-restore-state-applies-sort-and-widths ()
-  "A jump restores the saved sort key and column widths."
+  "A jump restores the saved sort key and column deltas."
   (with-temp-buffer
     (crate-browse-mode)
-    (setq tabulated-list-entries
-          (list (list "serde" (vector "serde" "1.0.0" "framework"))))
+    (crate-test--browse-print
+     (crate-test--browse-row "serde" :latest_version "1.0.0"
+                             :description "framework"))
     (crate-browse--restore-state
      '("Crates: all"
        (name-prefix)
        (sort-key "Version" . t)
-       (widths 25 14 0)
+       (width-deltas ("Crate" . -5))
        (handler . crate-browse--bookmark-jump)))
-    (should (equal tabulated-list-sort-key '("Version" . t)))
-    (should (equal (crate-browse--column-widths) '(25 14 0)))
-    ;; The restored widths become the base of a later fit.
-    (should (equal crate-browse--canonical-widths '(25 14 0)))))
+    (should (equal (list-mode-sort-key) '("Version" . t)))
+    (should (equal list-mode--width-deltas '(("Crate" . -5))))))
 
 (ert-deftest crate-browse-restore-state-ignores-bad-state ()
-  "A stale sort key or a width list of the wrong length is ignored."
+  "A stale sort key or a bad delta list is ignored."
   (with-temp-buffer
     (crate-browse-mode)
     (crate-browse--restore-state
      '("Crates: all"
        (sort-key "Gone")
-       (widths 25 14)))
-    (should (equal tabulated-list-sort-key '("Crate")))
-    (should (equal (crate-browse--column-widths) '(40 12 0)))
-    ;; The mode leaves the canonical widths at its declared ones.
-    (should (equal crate-browse--canonical-widths '(40 12 0))))
+       (width-deltas ("Gone" . 2) ("Version" . nope))))
+    (should (equal (list-mode-sort-key) '("Crate")))
+    (should-not list-mode--width-deltas))
   ;; A bookmark without the new fields still opens the table.
   (with-temp-buffer
     (crate-browse-mode)
     (crate-browse--restore-state '("Crates: all" (name-prefix)))
-    (should (equal tabulated-list-sort-key '("Crate")))))
+    (should (equal (list-mode-sort-key) '("Crate"))))
+  ;; Restoring the state the table already has reprints nothing.
+  (with-temp-buffer
+    (crate-browse-mode)
+    (let ((calls 0))
+      (cl-letf (((symbol-function 'list-mode-reprint)
+                 (lambda (&optional _window) (incf calls))))
+        (crate-browse--restore-state
+         '("Crates: all"
+           (sort-key "Crate")
+           (width-deltas nil)))
+        (should (= calls 0))))))
 
 (ert-deftest crate-browse-restore-state-skips-non-table-buffer ()
   "A detail buffer ignores table state in a bookmark."
@@ -884,158 +923,106 @@ Covers `crate--list' across nil -> db1 -> db2 switches."
   (should-not (crate--version-lessp "" ""))
   (should (crate--version-lessp "aaa" "bbb")))
 
-(ert-deftest crate-browse-version-lessp-entries ()
-  "The Version column predicate reads the entry cells."
-  (let ((older (list "a" (vector "a" "1.9.0" "")))
-        (newer (list "b" (vector "b" "1.10.0" ""))))
+(ert-deftest crate-browse-version-lessp-rows ()
+  "The Version column predicate reads the row versions."
+  (let ((older (crate-test--browse-row "a" :latest_version "1.9.0"))
+        (newer (crate-test--browse-row "b" :latest_version "1.10.0"))
+        (missing (crate-test--browse-row "c")))
     (should (crate-browse--version-lessp older newer))
     (should-not (crate-browse--version-lessp newer older))
-    ;; A missing version cell sorts last instead of signaling.
-    (should (crate-browse--version-lessp
-             older (list "c" (vector "c" nil ""))))))
+    ;; A missing version sorts last instead of signaling.
+    (should (crate-browse--version-lessp older missing))))
 
 (ert-deftest crate-browse-sorts-by-version ()
-  "`tabulated-list-print' honors the semver sort predicate."
+  "`list-mode-set-sort' honors the semver sort predicate."
   (with-temp-buffer
     (crate-browse-mode)
-    (setq tabulated-list-entries
-          (list (list "c" (vector "c" "1.10.0" ""))
-                (list "a" (vector "a" "1.9.0" ""))
-                (list "b" (vector "b" "1.0.0-rc.1" ""))))
-    (setq tabulated-list-sort-key '("Version" . nil))
-    (tabulated-list-print)
-    (should (equal (mapcar #'car tabulated-list-entries)
-                   '("b" "a" "c")))))
+    (crate-test--browse-print
+     (crate-test--browse-row "c" :latest_version "1.10.0")
+     (crate-test--browse-row "a" :latest_version "1.9.0")
+     (crate-test--browse-row "b" :latest_version "1.0.0-rc.1"))
+    (list-mode-set-sort "Version")
+    (should (equal (crate-test--browse-keys) '("b" "a" "c")))))
 
 (ert-deftest crate-browse-version-column-sorts-by-semver ()
   "The Version column descriptor names the semver predicate."
   (with-temp-buffer
     (crate-browse-mode)
-    (should (eq (nth 2 (aref tabulated-list-format 1))
+    (should (eq (nth 2 (aref list-mode-columns 1))
                 'crate-browse--version-lessp))))
 
-(ert-deftest crate-browse-format-widths-copies ()
-  "`crate-browse--format-widths' sets widths without mutating FORMAT."
+(ert-deftest crate-browse-columns-declare-min-widths ()
+  "The browse columns keep the configured minimum widths."
   (with-temp-buffer
     (crate-browse-mode)
-    (let* ((original (copy-tree tabulated-list-format t))
-           (widths (crate-browse--format-widths original '(30 9 0))))
-      (should (equal (mapcar (lambda (column) (nth 1 column))
-                             (append widths nil))
-                     '(30 9 0)))
-      ;; The source format keeps its widths.
-      (should (equal (mapcar (lambda (column) (nth 1 column))
-                             (append original nil))
-                     '(40 12 0)))
-      ;; Column names survive the copy.
-      (should (equal (car (aref widths 0)) "Crate")))))
-
-(ert-deftest crate-browse-fit-widths-shrinks ()
-  "A narrow budget shrinks the Version column, then the Crate column."
-  ;; Version stops at 8, Crate stops at `crate-browse-name-min-width'.
-  (should (equal (crate-browse--fit-widths '(40 12 0) 170) '(40 12 0)))
-  (should (equal (crate-browse--fit-widths '(40 12 0) 60) '(20 8 0)))
-  ;; The last column is never touched: it takes the remaining space.
-  (should (= (nth 2 (crate-browse--fit-widths '(40 12 0) 40)) 0)))
-
-(ert-deftest crate-browse-content-widths-version-follows-entries ()
-  "The Version column grows to the longest visible version."
-  (with-temp-buffer
-    (crate-browse-mode)
-    (let ((entries (list (list "a" (vector "a" "1.0.2280" ""))
-                         (list "b" (vector "b" "0.1.0" "")))))
-      (should (equal (nth 1 (crate-browse--content-widths entries)) 8)))
-    (let ((entries (list (list "a" (vector "a" "1.2.3-alpha.11" "")))))
-      (should (equal (nth 1 (crate-browse--content-widths entries)) 14)))
-    ;; A bogus long version cannot eat the row.
-    (let ((entries (list (list "a" (vector "a" (make-string 60 ?1) "")))))
-      (should (equal (nth 1 (crate-browse--content-widths entries))
-                     crate-browse-version-max-width)))
-    ;; The header label is the floor, so it never truncates.
-    (should (equal (nth 1 (crate-browse--content-widths nil))
+    (should (equal (plist-get (nthcdr 3 (aref list-mode-columns 0)) :min-width)
+                   crate-browse-name-min-width))
+    (should (equal (plist-get (nthcdr 3 (aref list-mode-columns 2)) :min-width)
+                   crate-browse-description-min-width))
+    (should (equal (nth 1 (aref list-mode-columns 1))
                    (string-width "Version")))))
 
-(ert-deftest crate-browse-fit-format-fits-selected-window ()
-  "`crate-browse--fit-format' records base widths and fits the format."
+(ert-deftest crate-browse-mode-derives-from-list-mode ()
+  "The browse table derives from `list-mode'."
   (with-temp-buffer
     (crate-browse-mode)
-    (setq tabulated-list-entries
-          (list (list "a" (vector "a" "1.0.0" ""))))
-    (crate-browse--fit-format)
-    (should (equal crate-browse--canonical-widths
-                   (crate-browse--content-widths tabulated-list-entries)))
-    (should (<= (+ (nth 0 (crate-browse--column-widths))
-                   (nth 1 (crate-browse--column-widths))
-                   tabulated-list-padding 2)
-                (window-width (selected-window))))
-    ;; A second fit finds nothing to change.
-    (should-not (crate-browse--fit (selected-window)))))
+    (should (derived-mode-p 'list-mode))
+    (should (eq list-mode-refresh-function #'crate-browse--reload))
+    (should (equal list-mode-default-sort-key '("Crate")))))
 
-(ert-deftest crate-browse-column-resize-comes-from-tabulated-list ()
-  "The `{' and `}' resize keys stay with `tabulated-list-mode-map'."
+(ert-deftest crate-browse-column-resize-comes-from-list-mode ()
+  "The `{' and `}' resize keys stay with `list-mode-map'."
   (with-temp-buffer
     (crate-browse-mode)
-    (setq tabulated-list-entries
-          (list (list "serde" (vector "serde" "1.0.0" "framework"))))
-    (tabulated-list-print)
+    (crate-test--browse-print
+     (crate-test--browse-row "serde" :latest_version "1.0.0"
+                             :description "framework"))
     (goto-char (point-min))
     (should (eq (lookup-key crate-browse-mode-map "}")
-                #'tabulated-list-widen-current-column))
+                #'list-mode-widen-column))
     (should (eq (lookup-key crate-browse-mode-map "{")
-                #'tabulated-list-narrow-current-column))
-    (tabulated-list-widen-current-column 5)
-    (should (equal (nth 1 (aref tabulated-list-format 0)) 45))
-    (tabulated-list-narrow-current-column 5)
-    (should (equal (nth 1 (aref tabulated-list-format 0)) 40))))
+                #'list-mode-narrow-column))
+    (list-mode-widen-column 5)
+    (should (equal (alist-get "Crate" list-mode--width-deltas nil nil #'equal)
+                   5))
+    (list-mode-narrow-column 5)
+    (should (equal (alist-get "Crate" list-mode--width-deltas nil nil #'equal)
+                   0))))
 
-(ert-deftest crate-browse-refit-timer-per-buffer ()
-  "A size change schedules one refit per buffer, and a kill cancels it."
+(ert-deftest crate-browse-rows-print-in-list-mode ()
+  "Browse rows print through the list-mode row generics."
   (with-temp-buffer
     (crate-browse-mode)
-    (let ((buffer (current-buffer)))
-      (unwind-protect
-          (progn
-            (crate-browse--schedule-refit buffer (selected-window))
-            (should (timerp crate-browse--fit-timer))
-            (let ((first crate-browse--fit-timer))
-              ;; A second request reuses the pending timer.
-              (crate-browse--schedule-refit buffer (selected-window))
-              (should (eq first crate-browse--fit-timer)))
-            (crate-browse--cancel-fit)
-            (should-not crate-browse--fit-timer))
-        (crate-browse--cancel-fit)))))
+    (crate-test--browse-print
+     (crate-test--browse-row "a" :latest_version "1.0.0")
+     (crate-test--browse-row "b" :latest_version "2.0.0"))
+    (should (equal (crate-test--browse-keys) '("a" "b")))
+    (goto-char (point-min))
+    (should (list-mode-row-at-point))
+    (should (eq (get-text-property (point) 'list-mode-row)
+                (list-mode-row-at-point)))))
 
 (ert-deftest crate-browse-refit-skips-a-large-table ()
-  "A table above `crate-browse-refit-max-entries' keeps its widths."
-  (with-temp-buffer
-    (crate-browse-mode)
-    (setq tabulated-list-entries
-          (list (list "a" (vector "a" "1.0.0" ""))
-                (list "b" (vector "b" "1.0.0" ""))
-                (list "c" (vector "c" "1.0.0" ""))))
-    (let ((buffer (current-buffer))
-          (crate-browse-refit-max-entries 2))
-      (unwind-protect
-          (progn
-            (crate-browse--schedule-refit buffer (selected-window))
-            (should-not crate-browse--fit-timer)
-            ;; A nil cutoff refits every table.
+  "A resize leaves a table above `crate-browse-refit-max-entries' alone."
+  (let ((buffer (generate-new-buffer " *crates large*"))
+        (old-window-buffer (window-buffer (selected-window))))
+    (unwind-protect
+        (with-current-buffer buffer
+          (crate-browse-mode)
+          (let ((crate-browse-refit-max-entries 2))
+            (crate-test--browse-print
+             (crate-test--browse-row "a" :latest_version "1.0.0")
+             (crate-test--browse-row "b" :latest_version "1.0.0")
+             (crate-test--browse-row "c" :latest_version "1.0.0"))
+            (should-not (crate-browse--refit-p))
+            (setq-local list-mode--fit-width 1)
+            (set-window-buffer (selected-window) buffer)
+            (list-mode--window-size-changed (selected-frame))
+            (should (= list-mode--fit-width 1))
             (let ((crate-browse-refit-max-entries nil))
-              (crate-browse--schedule-refit buffer (selected-window))
-              (should (timerp crate-browse--fit-timer))))
-        (crate-browse--cancel-fit)))))
-
-(ert-deftest crate-browse-window-size-change-skips-other-buffers ()
-  "The frame hook ignores a window whose buffer is no crate table."
-  (with-temp-buffer
-    (fundamental-mode)
-    (let ((buffer (current-buffer)))
-      (cl-letf (((symbol-function 'window-list)
-                 (lambda (&rest _) (list (selected-window))))
-                ((symbol-function 'window-buffer)
-                 (lambda (&optional _) buffer)))
-        (crate-browse--window-size-changed (selected-frame))
-        (should-not (buffer-local-value 'crate-browse--fit-timer buffer))))))
+              (should (crate-browse--refit-p)))))
+      (set-window-buffer (selected-window) old-window-buffer)
+      (kill-buffer buffer))))
 
 (ert-deftest crate-find-crate-switches-buffer-by-default ()
   "A nil `crate-display-buffer-action' keeps `switch-to-buffer'."
@@ -1070,9 +1057,7 @@ Covers `crate--list' across nil -> db1 -> db2 switches."
     (should (equal action crate--other-window-action))))
 
 (ert-deftest crate-browse-open-other-window-passes-action ()
-  "`crate-browse-open-other-window' binds the action for one call.
-Do not mock `tabulated-list-get-id' here: it is a defsubst, so the
-byte-compiled command carries its own copy of the call."
+  "`crate-browse-open-other-window' binds the action for one call."
   (let ((crate-display-buffer-action nil)
         (seen-name nil) (seen-action :unset))
     (cl-letf (((symbol-function 'find-crate)
@@ -1081,9 +1066,9 @@ byte-compiled command carries its own copy of the call."
                        seen-action crate-display-buffer-action))))
       (with-temp-buffer
         (crate-browse-mode)
-        (setq tabulated-list-entries
-              (list (list "serde" (vector "serde" "1.0.0" "framework"))))
-        (tabulated-list-print)
+        (crate-test--browse-print
+         (crate-test--browse-row "serde" :latest_version "1.0.0"
+                                 :description "framework"))
         (goto-char (point-min))
         (crate-browse-open-other-window)))
     (should (equal seen-name "serde"))
@@ -1111,10 +1096,11 @@ byte-compiled command carries its own copy of the call."
     (unwind-protect
         (with-current-buffer buffer
           (crate-browse-mode)
-          (setq tabulated-list-entries
-                (list (list "ahash" (vector "ahash" "1.0.0" "hash"))
-                      (list "serde" (vector "serde" "1.0.0" "framework"))))
-          (tabulated-list-print)
+          (crate-test--browse-print
+           (crate-test--browse-row "ahash" :latest_version "1.0.0"
+                                   :description "hash")
+           (crate-test--browse-row "serde" :latest_version "1.0.0"
+                                   :description "framework"))
           (set-window-buffer (selected-window) buffer)
           ;; The click lands on the first row; point sits on the second.
           (goto-char (point-min))
@@ -1133,9 +1119,9 @@ byte-compiled command carries its own copy of the call."
   "A printed row explains the mouse and highlights the name cell."
   (with-temp-buffer
     (crate-browse-mode)
-    (setq tabulated-list-entries
-          (list (list "serde" (vector "serde" "1.0.0" "framework"))))
-    (tabulated-list-print)
+    (crate-test--browse-print
+     (crate-test--browse-row "serde" :latest_version "1.0.0"
+                             :description "framework"))
     (goto-char (point-min))
     (should (equal (get-text-property (point) 'help-echo)
                    crate-browse--mouse-help))
@@ -1143,8 +1129,10 @@ byte-compiled command carries its own copy of the call."
                                    'mouse-face)
                 'highlight))
     ;; The Version cell carries no mouse face.
-    (should-not (get-text-property (+ (point) tabulated-list-padding 44)
-                                   'mouse-face))))
+    (goto-char (point-min))
+    (search-forward "1.0.0")
+    (should-not (eq (get-text-property (match-beginning 0) 'mouse-face)
+                    'highlight))))
 
 (ert-deftest crate-browse-context-menu-lists-row-commands ()
   "A click on a row adds the table commands to the menu."
@@ -1153,9 +1141,9 @@ byte-compiled command carries its own copy of the call."
     (unwind-protect
         (with-current-buffer buffer
           (crate-browse-mode)
-          (setq tabulated-list-entries
-                (list (list "serde" (vector "serde" "1.0.0" "framework"))))
-          (tabulated-list-print)
+          (crate-test--browse-print
+           (crate-test--browse-row "serde" :latest_version "1.0.0"
+                                   :description "framework"))
           (set-window-buffer (selected-window) buffer)
           (crate-browse--context-menu
            menu (list 'mouse-3 (list (selected-window) (point-min) '(0 . 0) 0))))
@@ -1173,9 +1161,9 @@ byte-compiled command carries its own copy of the call."
     (unwind-protect
         (with-current-buffer buffer
           (crate-browse-mode)
-          (setq tabulated-list-entries
-                (list (list "serde" (vector "serde" "1.0.0" "framework"))))
-          (tabulated-list-print)
+          (crate-test--browse-print
+           (crate-test--browse-row "serde" :latest_version "1.0.0"
+                                   :description "framework"))
           (set-window-buffer (selected-window) buffer)
           (crate-browse--context-menu
            menu (list 'mouse-3 (list (selected-window) (point-max) '(0 . 0) 0))))
@@ -1205,13 +1193,16 @@ byte-compiled command carries its own copy of the call."
   "`crate-browse--rows' returns one row per entry, in display order."
   (with-temp-buffer
     (crate-browse-mode)
-    (setq tabulated-list-entries
-          (list (list "ahash" (vector "ahash" "0.8.0" "hash"))
-                (list "serde" (vector "serde" "1.0.0" "framework"))))
-    (tabulated-list-print)
+    (crate-test--browse-print
+     (crate-test--browse-row "ahash" :latest_version "0.8.0"
+                             :description "hash")
+     (crate-test--browse-row "serde" :latest_version "1.0.0"
+                             :description "framework"))
     (let ((rows (crate-browse--rows)))
-      (should (equal (mapcar #'car rows) '("ahash" "serde")))
-      (should (equal (aref (cdar rows) 1) "0.8.0")))))
+      (should (equal (mapcar #'crate-browse-row-name rows)
+                     '("ahash" "serde")))
+      (should (equal (aref (crate-browse-row-cells (car rows)) 1)
+                     "0.8.0")))))
 
 (ert-deftest crate-browse-export-cell-strips-properties ()
   "An exported cell has no faces and no newlines."
@@ -1224,27 +1215,45 @@ byte-compiled command carries its own copy of the call."
   "The Cargo export writes one dependency line per row."
   (with-temp-buffer
     (crate-browse-mode)
-    (setq tabulated-list-entries
-          (list (list "ahash" (vector "ahash" "0.8.11" "hash"))
-                (list "serde" (vector "serde" "1.0.228" "framework"))))
-    (tabulated-list-print)
+    (crate-test--browse-print
+     (crate-test--browse-row "ahash" :latest_version "0.8.11"
+                             :description "hash")
+     (crate-test--browse-row "serde" :latest_version "1.0.228"
+                             :description "framework"))
     (should (equal (crate-browse--export-cargo (crate-browse--rows))
                    "ahash = \"0.8.11\"\nserde = \"1.0.228\"\n"))))
 
 (ert-deftest crate-browse-export-cargo-missing-version ()
   "A row without a version exports as a wildcard requirement."
   (should (equal (crate-browse--export-cargo
-                  (list (cons "foo" (vector "foo" "" ""))))
+                  (list (crate-test--browse-row "foo")))
                  "foo = \"*\"\n"))
   (should (equal (crate-browse--export-cargo nil) "")))
+
+(ert-deftest crate-browse-export-keeps-the-full-version ()
+  "An export keeps a version longer than the printed cap."
+  (let ((version "1.0.0-alpha.12345678901234567890"))
+    (with-temp-buffer
+      (crate-browse-mode)
+      (crate-test--browse-print
+       (crate-test--browse-row "foo" :latest_version version))
+      (should (equal (aref (crate-browse-row-cells
+                            (caar (list-mode-visible-rows)))
+                           1)
+                     (string-limit version crate-browse-version-max-width)))
+      (should (equal (crate-browse--export-cargo (crate-browse--rows))
+                     (format "foo = \"%s\"\n" version)))
+      (should (string-match-p (regexp-quote version)
+                              (crate-browse--export-markdown
+                               (crate-browse--rows)))))))
 
 (ert-deftest crate-browse-export-markdown-table ()
   "The Markdown export writes a header, a separator and the rows."
   (with-temp-buffer
     (crate-browse-mode)
-    (setq tabulated-list-entries
-          (list (list "serde" (vector "serde" "1.0.228" "a | b"))))
-    (tabulated-list-print)
+    (crate-test--browse-print
+     (crate-test--browse-row "serde" :latest_version "1.0.228"
+                             :description "a | b"))
     (let ((text (crate-browse--export-markdown (crate-browse--rows))))
       (should (string-prefix-p "| Crate | Version | Description |\n" text))
       (should (string-match-p "^| --- | --- | --- |$" text))
@@ -1254,11 +1263,10 @@ byte-compiled command carries its own copy of the call."
   "The Markdown export follows the printed order, not the cache."
   (with-temp-buffer
     (crate-browse-mode)
-    (setq tabulated-list-entries
-          (list (list "a" (vector "a" "1.9.0" ""))
-                (list "b" (vector "b" "1.10.0" ""))))
-    (setq tabulated-list-sort-key '("Version" . nil))
-    (tabulated-list-print)
+    (crate-test--browse-print
+     (crate-test--browse-row "a" :latest_version "1.9.0")
+     (crate-test--browse-row "b" :latest_version "1.10.0"))
+    (list-mode-set-sort "Version")
     (let ((text (crate-browse--export-markdown (crate-browse--rows))))
       (should (< (string-search "1.9.0" text) (string-search "1.10.0" text))))))
 
@@ -1448,7 +1456,7 @@ end at the end of the buffer without a line to keep."
         (should-not (= (point) (point-max)))))))
 
 (ert-deftest crate-mode-render-keeps-point-on-field ()
-  "A fresh render keeps point on the same field and column."
+  "A fresh render keeps point on the same field."
   (let ((crate--data-cache (make-hash-table :test 'equal)))
     (cl-letf (((symbol-function 'crate--deps) #'ignore)
               ((symbol-function 'crate--dependents) #'ignore)
@@ -1464,11 +1472,10 @@ end at the end of the buffer without a line to keep."
         (goto-char (point-min))
         (search-forward "MIT")
         (goto-char (match-beginning 0))
-        (let ((line (line-number-at-pos))
-              (column (current-column)))
+        (let ((line (line-number-at-pos)))
           (crate--render)
           (should (= (line-number-at-pos) line))
-          (should (= (current-column) column))
+          (should (looking-at-p "License:"))
           (should (equal (buffer-substring-no-properties
                           (line-beginning-position) (line-end-position))
                          "License:       MIT")))))))
@@ -1493,10 +1500,9 @@ end at the end of the buffer without a line to keep."
                     (line-beginning-position) (line-end-position)))))))))
 
 (ert-deftest crate-mode-render-keeps-the-line-inside-a-section ()
-  "A render keeps the line of point inside its section.
-A dependency row is a line of the Dependencies section and not a
-section of its own, so a render keeps the offset of point from the
-heading, and a row that a new row pushes down moves point with it."
+  "A render keeps point on the same dependency row.
+Each dependency row is a leaf section under Dependencies, so a row
+that new data pushes down keeps point on that row."
   (let ((crate--data-cache (make-hash-table :test 'equal))
         (deps '(("aaa" "^1" "normal" 0)
                 ("serde" "^1" "normal" 0))))
@@ -1510,17 +1516,17 @@ heading, and a row that a new row pushes down moves point with it."
         (goto-char (point-min))
         (search-forward "serde")
         (goto-char (match-beginning 0))
-        (let ((column (current-column)))
+        (let ((_column (current-column)))
           (setq deps '(("aaa" "^1" "normal" 0)
                        ("bbb" "^1" "normal" 0)
                        ("serde" "^1" "normal" 0)))
           (crate--render)
-          (should (= (current-column) column))
-          (should (eq (oref (magit-current-section) type) 'crate-dependencies))
-          ;; The line keeps its place, so the row that now sits there
-          ;; answers, and not the row that used to.
+          (let ((value (oref (magit-current-section) value)))
+            (should (equal (car value) "Dependencies"))
+            (should (equal (substring-no-properties (cadr value))
+                           "serde")))
           (should (equal (thing-at-point 'url t)
-                         (concat crate--crates-io-url "bbb"))))))))
+                         (concat crate--crates-io-url "serde"))))))))
 
 (ert-deftest crate-mode-render-keeps-point-on-module-item ()
   "A render keeps point on the same item of the module tree."
@@ -1543,49 +1549,12 @@ heading, and a row that a new row pushes down moves point with it."
         (search-forward "zed")
         (goto-char (match-beginning 0))
         (crate--render)
-        (should (equal (oref (magit-current-section) value) "root/zed"))
-        (should (looking-at-p "zed"))))))
+        (let ((value (oref (magit-current-section) value)))
+          (should (equal (car value) "Modules"))
+          (should (string-match-p "zed" (car (last value)))))
+        (should (looking-at-p "\\s-*\\[struct\\] zed"))))))
 
-(ert-deftest crate-mode-render-keeps-another-window-point ()
-  "A render keeps the line of a window that is not selected."
-  (let ((buffer (get-buffer-create "*Crate windows*"))
-        (crate--data-cache (make-hash-table :test 'equal)))
-    (unwind-protect
-        (let (other position)
-          (with-current-buffer buffer
-            (crate-mode)
-            (setq-local crate-name "test-crate")
-            (setq-local crate-data (crate-test--data-hash
-                                    :name "test-crate"
-                                    :license "MIT"))
-            (cl-letf (((symbol-function 'crate--deps) #'ignore)
-                      ((symbol-function 'crate--dependents) #'ignore)
-                      ((symbol-function 'crate-doc--json) #'ignore))
-              (crate--render)))
-          (set-window-buffer (selected-window) buffer)
-          (setq other (split-window))
-          (unwind-protect
-              (progn
-                (set-window-buffer other buffer)
-                (with-current-buffer buffer
-                  (setq position (save-excursion
-                                   (goto-char (point-min))
-                                   (search-forward "MIT")
-                                   (match-beginning 0)))
-                  (set-window-point other position)
-                  ;; The selected window stays at the start of the buffer.
-                  (goto-char (point-min))
-                  (cl-letf (((symbol-function 'crate--deps) #'ignore)
-                            ((symbol-function 'crate--dependents) #'ignore)
-                            ((symbol-function 'crate-doc--json) #'ignore))
-                    (crate--render))
-                  (should (equal (buffer-substring-no-properties
-                                  (window-point other)
-                                  (+ (window-point other) 3))
-                                 "MIT"))
-                  (should (= (point) (point-min)))))
-            (delete-window other)))
-      (kill-buffer buffer))))
+
 
 (ert-deftest crate-mode-open-link ()
   "RET follows the link at point and signals on plain text."
@@ -1605,12 +1574,11 @@ heading, and a row that a new row pushes down moves point with it."
           (goto-char (point-min))
           (search-forward "serde")
           (goto-char (match-beginning 0))
-          (push-button)
+          (call-interactively (key-binding (kbd "RET")))
           (should (equal seen '("serde")))
-          ;; Plain text carries no button, and `push-button' does
-          ;; nothing there.
+          ;; Plain text carries no typed value, so visit signals.
           (goto-char (point-min))
-          (should-not (push-button))
+          (should-error (list-detail-visit-value) :type 'user-error)
           (should (equal seen '("serde"))))))))
 
 (ert-deftest crate-mode-open-url-link ()
@@ -1638,22 +1606,17 @@ heading, and a row that a new row pushes down moves point with it."
           (should (equal opened "https://example.com/")))))))
 
 ;;;###autoload
-(defun crate-test--section (type &optional value)
-  "Return the section of TYPE with VALUE, or nil.
-TYPE is the symbol in the `type' slot, VALUE the value of the
-section.  A nil VALUE matches any value."
+(defun crate-test--section (value)
+  "Return the detail section whose value path is VALUE, or nil."
   (let (found)
     (magit-map-sections
      (lambda (section)
-       (when (and (eq (oref section type) type)
-                  (or (null value) (equal (oref section value) value)))
+       (when (equal (oref section value) value)
          (setq found section))))
     found))
 
 (ert-deftest crate-mode-render-nests-sections ()
-  "A detail buffer nests its sections under one root section.
-The nine fields come first in `crate-detail-fields' order, then the
-group sections of `crate-detail-sections-hook'."
+  "A detail buffer prints its fields and sections in map order."
   (let ((crate--data-cache (make-hash-table :test 'equal)))
     (cl-letf (((symbol-function 'crate--deps)
                (lambda (_name) '(("serde" "^1" "normal" 0))))
@@ -1670,25 +1633,26 @@ group sections of `crate-detail-sections-hook'."
           (crate--render)
           (let* ((root magit-root-section)
                  (children (oref root children)))
-            (should (eq (oref root type) 'crate-detail))
             (should (equal (mapcar (lambda (section) (oref section value))
                                    (seq-take children 9))
-                           '(name description homepage repository
-                             documentation latest_version license downloads
-                             updated_at)))
-            (should (equal (mapcar (lambda (section) (oref section type))
+                           '(("Name") ("Description") ("Homepage")
+                             ("Repository") ("Documentation") ("Version")
+                             ("License") ("Downloads") ("Updated"))))
+            (should (equal (mapcar (lambda (section) (oref section value))
                                    (seq-drop children 9))
-                           '(crate-dependencies crate-dependents
-                             crate-modules crate-structure)))
-            (let* ((modules (crate-test--section 'crate-modules))
+                           '(("Dependencies") ("Dependents")
+                             ("Modules") ("Structure"))))
+            (let* ((modules (crate-test--section '("Modules")))
                    (root-module (car (oref modules children)))
                    (item (car (oref root-module children))))
-              (should (equal (oref root-module value) "root"))
-              (should (eq (oref item type) 'crate-module))
-              (should (equal (oref item value) "root/zed")))))))))
+              (should (equal (car (oref root-module value)) "Modules"))
+              (should (string-match-p "root" (cadr (oref root-module value))))
+              (should (equal (car (oref item value)) "Modules"))
+              (should (string-match-p
+                       "zed" (car (last (oref item value))))))))))))
 
 (ert-deftest crate-mode-field-labels-carry-no-heading-face ()
-  "A field label keeps its colon and wears `crate-field-label'.
+  "A field label keeps its colon and wears `list-detail-label'.
 A reader tells a field from a foldable section at a glance, so the
 label takes no section heading face."
   (let ((crate--data-cache (make-hash-table :test 'equal))
@@ -1704,7 +1668,7 @@ label takes no section heading face."
           (should (search-forward "Name:" nil t))
           (goto-char (match-beginning 0))
           (should (eq (get-text-property (point) 'face)
-                      'crate-field-label)))))))
+                      'list-detail-label)))))))
 
 (ert-deftest crate-mode-section-heading-carries-no-colon ()
   "A group heading ends without a colon and wears the heading face.
@@ -1757,7 +1721,7 @@ count face, the way a Magit heading splits the two."
               (should (looking-at-p "\n")))))))))
 
 (ert-deftest crate-mode-toggle-section-folds-the-section-of-point ()
-  "A fold at a line of a section body hides that body."
+  "A fold at a section heading hides that body."
   (let ((crate--data-cache (make-hash-table :test 'equal))
         (crate-doc-enable nil))
     (cl-letf (((symbol-function 'crate--deps)
@@ -1770,18 +1734,18 @@ count face, the way a Magit heading splits the two."
           (crate-mode)
           (crate--render)
           (goto-char (point-min))
-          (search-forward "serde")
+          (search-forward "Dependencies")
           (goto-char (match-beginning 0))
-          (let ((section (magit-current-section)))
-            (should (eq (oref section type) 'crate-dependencies))
-            (let ((row (1- (oref section end))))
-              (should-not (invisible-p row))
-              (magit-section-toggle section)
-              (should (oref section hidden))
-              (should (invisible-p row))
-              (magit-section-toggle section)
-              (should-not (oref section hidden))
-              (should-not (invisible-p row)))))))))
+          (let* ((section (magit-current-section))
+                 (content (oref section content)))
+            (should (equal (oref section value) '("Dependencies")))
+            (should-not (invisible-p content))
+            (magit-section-toggle section)
+            (should (oref section hidden))
+            (should (invisible-p content))
+            (magit-section-toggle section)
+            (should-not (oref section hidden))
+            (should-not (invisible-p content))))))))
 
 (ert-deftest crate-mode-render-restores-folds ()
   "A render keeps the folds of a reader."
@@ -1796,7 +1760,7 @@ count face, the way a Magit heading splits the two."
           (crate-mode)
           (crate--render)
           (goto-char (point-min))
-          (search-forward "serde")
+          (search-forward "Dependencies")
           (goto-char (match-beginning 0))
           (magit-section-toggle (magit-current-section))
           (crate--render)
@@ -1804,17 +1768,20 @@ count face, the way a Magit heading splits the two."
           ;; again, and the body of the section stays hidden.
           (goto-char (point-min))
           (search-forward "Dependencies")
+          (goto-char (match-beginning 0))
           (let ((section (magit-current-section)))
-            (should (eq (oref section type) 'crate-dependencies))
+            (should (equal (oref section value) '("Dependencies")))
             (should (oref section hidden))
             (should (invisible-p (oref section content)))))))))
 
 (ert-deftest crate-mode-keymap ()
-  "TAB folds the section of point; RET follows a link."
+  "TAB folds the section of point; RET visits the typed value."
   (should (eq (lookup-key crate-mode-map (kbd "TAB"))
               #'magit-section-toggle))
   (should (eq (lookup-key crate-mode-map (kbd "RET"))
-              #'push-button))
+              #'list-detail-visit-value))
+  (should (eq (lookup-key crate-mode-map "w")
+              #'crate-copy-dependency))
   (let ((crate--data-cache (make-hash-table :test 'equal))
         (crate-doc-enable nil))
     (cl-letf (((symbol-function 'crate--deps)
@@ -1828,14 +1795,11 @@ count face, the way a Magit heading splits the two."
           (goto-char (point-min))
           (search-forward "serde")
           (goto-char (match-beginning 0))
-          ;; The button keymap of the link keeps RET, and TAB folds.
           (should (eq (key-binding (kbd "TAB")) #'magit-section-toggle))
-          (should (eq (key-binding (kbd "RET")) #'push-button)))))))
+          (should (eq (key-binding (kbd "RET")) #'list-detail-visit-value)))))))
 
-(ert-deftest crate-mode-links-are-one-button-type ()
-  "Every link of a detail buffer is a `crate-link' button.
-The type carries the mouse face, so the pointer highlights a
-dependency name and the docs.rs fallback alike."
+(ert-deftest crate-mode-links-are-typed-values ()
+  "Dependency names and the docs.rs fallback carry typed values."
   (let ((crate--data-cache (make-hash-table :test 'equal)))
     (cl-letf (((symbol-function 'crate--deps)
                (lambda (_name) '(("serde" "^1.0" "normal" 0)))))
@@ -1848,37 +1812,12 @@ dependency name and the docs.rs fallback alike."
             (goto-char (point-min))
             (should (search-forward text nil t))
             (goto-char (match-beginning 0))
-            (should (eq (button-type (button-at (point))) 'crate-link))
+            (should (list-value-at-point))
             (should (eq (get-text-property (point) 'mouse-face)
                         'highlight))))))))
 
-(ert-deftest crate-display-path-keeps-the-real-path ()
-  "A shortened path carries the real path in a text property."
-  (cl-letf (((symbol-function 'tired-shorten-path) #'file-name-nondirectory))
-    (let ((text (crate--display-path "/nix/store/abc-source")))
-      (should (equal text "abc-source"))
-      (should (equal (get-text-property 0 'crate-path text)
-                     "/nix/store/abc-source"))))
-  (should-not (fboundp 'tired-shorten-path))
-  (let* ((path (expand-file-name "~/crate"))
-         (text (crate--display-path path)))
-    (should (equal text "~/crate"))
-    (should (equal (get-text-property 0 'crate-path text) path))))
-
-(ert-deftest crate-display-url-keeps-the-real-url ()
-  "A shortened URL carries the real URL in a text property."
-  (cl-letf (((symbol-function 'buffer-url-pretty-print)
-             (lambda (url) (string-remove-prefix "https://" url))))
-    (let ((text (crate--display-url "https://example.com/demo")))
-      (should (equal text "example.com/demo"))
-      (should (equal (get-text-property 0 'crate-url text)
-                     "https://example.com/demo"))))
-  (should-not (fboundp 'buffer-url-pretty-print))
-  (should (equal (crate--display-url "https://example.com/demo")
-                 "https://example.com/demo")))
-
 (ert-deftest crate-mode-shortens-the-homepage ()
-  "A shortened homepage becomes a link button that keeps the real URL."
+  "A shortened homepage is a typed URL that keeps the real URL."
   (let ((crate--data-cache (make-hash-table :test 'equal))
         (crate-doc-enable nil))
     (cl-letf (((symbol-function 'crate--deps) #'ignore)
@@ -1896,11 +1835,15 @@ dependency name and the docs.rs fallback alike."
           (goto-char (point-min))
           (search-forward "example.com/demo")
           (goto-char (match-beginning 0))
-          (should (eq (button-type (button-at (point))) 'crate-link))
-          (should (equal (button-get (button-at (point)) 'crate-url)
-                         "https://example.com/demo"))
-          (should (equal (thing-at-point 'url)
-                         "https://example.com/demo")))))))
+          (let ((value (list-value-at-point)))
+            (should (eq (type-of value) 'url))
+            (should (equal (thing-at-point 'url)
+                           "https://example.com/demo"))
+            (let ((opened nil))
+              (cl-letf (((symbol-function 'browse-url)
+                         (lambda (url &rest _args) (setq opened url))))
+                (list-value-visit value))
+              (should (equal opened "https://example.com/demo")))))))))
 
 (ert-deftest crate-mode-shortens-the-path-field ()
   "A shortened Path field keeps the real path for a reader."
@@ -1926,13 +1869,14 @@ dependency name and the docs.rs fallback alike."
             (should (equal (cadr target) "/nix/store/abc-source"))))))))
 
 (ert-deftest crate-embark-target-url-finder ()
-  "The URL finder covers the whole short label, from any point in it."
+  "The URL finder covers the whole typed value, from any point in it."
   (cl-letf (((symbol-function 'buffer-url-pretty-print)
              (lambda (_url) "gh:owner/repo")))
     (with-temp-buffer
       (crate-mode)
       (let ((inhibit-read-only t))
-        (insert (crate--display-url "https://github.com/owner/repo")))
+        (insert (list-value-text
+                 (crate--url-value "https://github.com/owner/repo"))))
       (let ((bounds (cons (point-min) (point-max))))
         (dotimes (offset (- (point-max) (point-min)))
           (goto-char (+ (point-min) offset))
@@ -1965,33 +1909,40 @@ dependency name and the docs.rs fallback alike."
             (should (string-match-p "dev" content))
             (should (string-match-p "(optional)" content))))))))
 
+(ert-deftest crate-mode-numbers-duplicate-dependency-keys ()
+  "Repeated dependency names get the suffixes 2, 3 and 4."
+  (let ((crate--data-cache (make-hash-table :test 'equal)))
+    (cl-letf (((symbol-function 'crate--deps)
+               (lambda (_name) '(("serde" "^1" "normal" 0)
+                                 ("serde" "^1" "dev" 0)
+                                 ("serde" "^1" "build" 0)))))
+      (crate-test--with-crate "test-crate"
+                              (crate-test--data-hash :name "test-crate")
+        (with-temp-buffer
+          (crate-mode)
+          (crate--render)
+          (let ((content (buffer-substring-no-properties
+                          (point-min) (point-max))))
+            (should (string-match-p "serde (2)" content))
+            (should (string-match-p "serde (3)" content))
+            (should-not (string-match-p "serde (4)" content))))))))
+
 (ert-deftest crate-browse-revert-rereads-the-cache ()
-  "`revert-buffer' re-derives the rows and resizes the Version column."
+  "`revert-buffer' re-derives the rows from the live cache."
   (let ((table (crate-test--crate-table
                 '("htop" :name "htop" :latest_version "1.0.0"))))
     (cl-letf (((symbol-function 'crate--list) (lambda () table)))
       (with-temp-buffer
         (crate-browse-mode)
         (crate-browse--reload)
-        (should (assoc "htop" tabulated-list-entries))
-        (should (equal (nth 1 crate-browse--canonical-widths)
-                       (string-width "Version")))
-        ;; Cache swapped (e.g. new database): a revert must pick it up,
-        ;; and a longer version must widen the column.
+        (should (equal (crate-test--browse-keys) '("htop")))
+        ;; Cache swapped (e.g. new database): a revert must pick it up.
         (setq table (crate-test--crate-table
                      '("neovim" :name "neovim" :description "editor"
                                 :latest_version "1.0.0-alpha.1234567890")))
         (revert-buffer nil t)
-        (should (assoc "neovim" tabulated-list-entries))
-        (should-not (assoc "htop" tabulated-list-entries))
-        (should (equal (nth 1 crate-browse--canonical-widths)
-                       (string-width "1.0.0-alpha.1234567890")))
-        ;; The printed widths come from the new base, squeezed to the
-        ;; window that shows the table.
-        (should (equal (crate-browse--column-widths)
-                       (crate-browse--fit-widths
-                        crate-browse--canonical-widths
-                        (window-width (selected-window)))))))))
+        (should (equal (crate-test--browse-keys) '("neovim")))
+        (should-not (assoc "htop" tabulated-list-entries))))))
 
 (ert-deftest crate-browse-search-url-opens-crates-io ()
   "`crate-browse-search-url' opens the entry on crates.io."
@@ -2000,9 +1951,9 @@ dependency name and the docs.rs fallback alike."
                (lambda (url &rest _) (setq opened url))))
       (with-temp-buffer
         (crate-browse-mode)
-        (setq tabulated-list-entries
-              (list (list "htop" ["htop" "3.0" "viewer"])))
-        (tabulated-list-print)
+        (crate-test--browse-print
+         (crate-test--browse-row "htop" :latest_version "3.0"
+                                 :description "viewer"))
         (goto-char (point-min))
         (crate-browse-search-url))
       (should (equal opened (concat crate--crates-io-url "htop"))))))
@@ -2174,9 +2125,8 @@ Published name, canonical form, and versioned URL all open the crate."
                   '("async-trait" :name "async-trait" :description "derive macros"))))
     (unwind-protect
         (let ((crate-data-path tmpfile))
-          (let ((entries (crate-browse--entries)))
-            (should (assoc "async-trait" entries))
-            (should-not (assoc "async_trait" entries))))
+          (let ((rows (crate-browse--entries)))
+            (should (equal (mapcar #'list-row-key rows) '("async-trait")))))
       (delete-file tmpfile))))
 
 
@@ -2928,7 +2878,7 @@ pick one member in its place."
           (seen nil))
       (cl-letf (((symbol-function 'crate-local--metadata) (lambda (_dir) json))
                 ((symbol-function 'crate--dependents) #'ignore)
-                ((symbol-function 'crate--description) (lambda () "desc"))
+                ((symbol-function 'crate--description) (lambda (&optional _data) "desc"))
                 ((symbol-function 'switch-to-buffer)
                  (lambda (name &optional _norecord)
                         (set-buffer (get-buffer-create name))

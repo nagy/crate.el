@@ -44,9 +44,9 @@
 ;; Deep integration:
 ;;
 ;;   - `crate-mode' (major mode) powers the detail buffer with
-;;     bookmark support.  The buffer is a tree of `magit-section'
-;;     sections, so it folds and moves like a Magit buffer, and
-;;     `crate-detail-sections-hook' decides which sections appear.
+;;     bookmark support.  The buffer prints a `list-mode' detail map,
+;;     so fields align, sections fold, and typed URL, path and link
+;;     values open through `list-value-visit'.
 ;;
 ;;   - `crate-install-browse-url-handler' registers a handler so
 ;;     that crates.io URLs opened with `browse-url' are redirected
@@ -65,21 +65,17 @@
 (require 'button)
 (require 'cl-lib)
 (require 'goto-addr)
-(require 'magit-section)
+(require 'list-mode-detail)
+(require 'url-parse)
 (require 'seq)
-;; `thing-at-point-provider-alist' is defined here; crate-mode sets it
-;; buffer-locally, so the file must be loaded for the variable to exist.
-(require 'thingatpt)
 
 
 
 (defvar browse-url-default-handlers)
 (defvar thing-at-point-provider-alist)
 
-;; Tired and buffer-url are optional: the display helpers guard on
-;; `fboundp'.
-(declare-function tired-shorten-path "tired-core")
-(declare-function buffer-url-pretty-print "buffer-url")
+(declare-function list-mode--window-size-changed "list-mode" (frame))
+(declare-function list-mode-evil-mode "list-mode-evil" (&optional arg))
 
 (defvar-local crate-name nil)
 (defvar-local crate-data nil)
@@ -142,8 +138,7 @@ nil to fetch every match."
 (defcustom crate-dependents-limit 200
   "Maximum number of dependents the Dependents section lists.
 serde has 135 172 dependents, and one button per dependent takes
-1.3 s to render, so the section marks a cut list with a plus
-sign.  Set it to nil to list every dependent."
+1.3 s to render.  Set it to nil to list every dependent."
   :type '(choice (const :tag "Every dependent" nil) integer)
   :group 'crate)
 
@@ -157,17 +152,16 @@ sign.  Set it to nil to list every dependent."
   :type 'integer
   :group 'crate)
 
-(defcustom crate-browse-refit-max-entries 2000
-  "Largest table that refits its columns after a window size change.
-A refit reprints the table, and `tabulated-list-print' sorts the
-entries again, so a full crates.io dump would stall on every frame
-resize.  Set it to nil to refit every table."
-  :type '(choice (const :tag "Every table" nil) integer)
-  :group 'crate)
-
 (defcustom crate-browse-version-max-width 28
   "Widest Version column of a browse table."
   :type 'integer
+  :group 'crate)
+
+(defcustom crate-browse-refit-max-entries 2000
+  "Largest crate table that refits its columns after a window resize.
+A refit reprints the table, so a full crates.io dump would stall on
+every frame resize.  Set it to nil to refit every table."
+  :type '(choice (const :tag "Every table" nil) integer)
   :group 'crate)
 
 
@@ -206,19 +200,6 @@ nil keeps `switch-to-buffer'.  Any other value goes to
   :type 'boolean
   :group 'crate)
 
-(defcustom crate-detail-sections-hook
-  '(crate-insert-fields
-    crate-insert-dependencies
-    crate-insert-dependents
-    crate-insert-modules
-    crate-insert-structure)
-  "Functions that insert the sections of a crate detail buffer.
-`crate--render' runs the entries in order through
-`magit-run-section-hook'.  An entry takes no arguments, runs in
-the crate buffer and inserts through `magit-insert-section'."
-  :type '(repeat function)
-  :group 'crate)
-
 (defcustom crate-detail-fields
   '((name . "Name")
     (description . "Description")
@@ -234,8 +215,6 @@ Each entry pairs a key of the `crates' table with the label of its
 line."
   :type '(alist :key-type symbol :value-type string)
   :group 'crate)
-
-(defconst crate--field-label-format "%-15s")
 
 (defconst crate--other-window-action
   '((display-buffer-reuse-window display-buffer-pop-up-window)
@@ -764,7 +743,7 @@ sentence of the item's docstring, or nil."
                                    (ids (gethash "items" mod)))
                          ;; `walk' returns nil for IDs missing from the
                          ;; index; drop them so callers never see nil
-                         ;; entries (which `crate-insert-module-items' can't render).
+                         ;; entries.
                          (delq nil (mapcar (lambda (id)
                                              (walk (if (integerp id)
                                                        (number-to-string id)
@@ -780,63 +759,17 @@ sentence of the item's docstring, or nil."
 
 ;;; Helpers
 
-(defun crate--description ()
+(defun crate--description (&optional data)
   "Return the description of the current crate.
-Truncates to `fill-column', and answers an empty string when the
-description is missing or :null."
+DATA defaults to `crate-data'.  Truncates to `fill-column', and
+answers an empty string when the description is missing or :null."
   (declare (side-effect-free t))
-  (or (when-let* ((it (gethash "description" crate-data))
+  (or (when-let* ((it (gethash "description" (or data crate-data)))
                   ((not (eq it :null))))
         (setq it (string-replace "\n" "" it))
         (setq it (truncate-string-to-width it fill-column nil nil t))
         it)
       ""))
-
-(defun crate--display-path (path)
-  "Return PATH shortened for display, or PATH unchanged.
-A local absolute path goes through `abbreviate-file-name' first, so a
-shorthand rule matches the text that the reader sees.  When tired is
-loaded, `tired-shorten-path' applies `tired-shorthand-rules'.
-
-The result is display text alone, and the `crate-path' text property
-names the real path.  `crate-local-path' and every command keep the
-real path too, so a shortened value never reaches the file system."
-  (if (not (stringp path))
-      path
-    (let ((abbreviated (abbreviate-file-name path)))
-      (propertize (if (fboundp 'tired-shorten-path)
-                      (tired-shorten-path abbreviated)
-                    abbreviated)
-                  'crate-path path))))
-
-(defun crate--display-url (url)
-  "Return URL shortened for display, or URL unchanged.
-When buffer-url is loaded, `buffer-url-pretty-print' strips the
-scheme and applies `buffer-url-shorten-alist', so a host name shows as
-the short label that a reader sets.
-
-The result is display text alone, and the `crate-url' text property
-names the real URL.  A button action and every command keep the real
-URL too, so a shortened value never reaches `browse-url'."
-  (if (and (stringp url)
-           (string-match-p "\\`https?://" url)
-           (fboundp 'buffer-url-pretty-print))
-      (propertize (buffer-url-pretty-print url) 'crate-url url)
-    url))
-
-(defun crate--insert-url (url)
-  "Insert URL as a link, shortened for display.
-`goto-address-mode' cannot detect a label that lost its scheme, so a
-shortened label becomes a `crate-link' button that carries the real
-URL.  A label that no prettifier shortens stays plain text, and
-`goto-address-mode' links it."
-  (let ((label (crate--display-url url)))
-    (if (equal label url)
-        (insert url)
-      (insert-text-button label
-                          :type 'crate-link
-                          'crate-url url
-                          'help-echo (format "Open %s" url)))))
 
 (defun crate--deps (name)
   "Return dependency rows for crate NAME from the SQLite database.
@@ -952,238 +885,122 @@ survives the `or' of `with-memoization'."
   "Face for descriptions."
   :group 'crate)
 
-(defface crate-field-label
-  '((t :inherit font-lock-variable-name-face))
-  "Face for a field label."
-  :group 'crate)
+;;; Typed values
 
-(defvar crate-font-lock-keywords
-  `(;; Field labels: "Name:", "Description:".
-    ;; `font-lock-ensure' wipes a `face' property that no keyword
-    ;; matches, so every face of the renderer lives in this list and
-    ;; not in a `propertize' call.
-    ("^\\([A-Z][a-z]+\\):" (1 'crate-field-label))
-    ;; Section headings: "Dependencies", "Modules (12)".  A heading
-    ;; carries no colon, so it reads unlike a field label and the
-    ;; automatic child count never rewrites it.
-    ("^\\([A-Z][a-z]+\\)\\(?: ([0-9]+)\\)?$" (1 'magit-section-heading))
-    ;; Child count of a section heading.  `magit-insert-heading'
-    ;; writes it into the heading string before the body starts.
-    ("^\\(?:[A-Z][a-z]+\\)\\( ([0-9]+)\\)$" (1 'magit-section-child-count))
-    ;; Crate name value
-    ("^Name:[[:space:]]+\\(.+\\)"
-     (1 'crate-name-face))
-    ;; Description value
-    ("^Description:[[:space:]]+\\(.+\\)"
-     (1 'crate-description))
-    ;; Version value
-    ("^Version:[[:space:]]+\\(.+\\)"
-     (1 'crate-version))
-    ;; License value
-    ("^License:[[:space:]]+\\(.+\\)"
-     (1 'crate-license))
-    ;; URLs on Homepage/Documentation/Repository lines
-    ("^\\(?:Homepage\\|Documentation\\|Repository\\):[[:space:]]+\\(https?://[^[:space:]\n]+\\)"
-     (1 'crate-url nil t))
-    ;; Updated date
-    ("^Updated:[[:space:]]+\\(.+\\)"
-     (1 'crate-date))
-    ;; Downloads number
-    ("^Downloads:[[:space:]]+\\([0-9.]+[KMB]?\\)"
-     (1 'crate-id))
-    ;; Crate id number
-    ("^Id:[[:space:]]+\\([0-9]+\\)"
-     (1 'crate-id))
-    ;; Kind tags in the rustdoc module tree ("  - [struct] name")
-    ("^[[:space:]]*- \\(\\[[a-z]+\\]\\)"
-     (1 'crate-version))
-    ;; Names of the rustdoc module tree.  A node is the content of
-    ;; the section above it, so it carries no heading face.
-    ("^[[:space:]]*- \\(?:\\[[a-z]+\\] \\)?\\([^[:space:]\n]+\\)"
-     (1 'default))
-    ;; Doc summaries of the rustdoc module tree
-    ("^[[:space:]]*- \\(?:\\[[a-z]+\\] \\)?[^[:space:]\n]+ \\(— .*\\)$"
-     (1 'crate-description)))
-  "Font-lock keywords for `crate-mode'.")
+(cl-defstruct (crate-link (:constructor crate-link-create))
+  "Value that prints as a crate name and visits that crate.
+NAME is the crate name, and LABEL is the printed text when it differs
+from NAME, for example a duplicate dependency suffix."
+  name
+  label)
 
-;;; Text buttons
+(cl-defmethod list-value-text ((value crate-link))
+  "Return VALUE as a clickable crate name."
+  (let* ((name (crate-link-name value))
+         (text (copy-sequence (or (crate-link-label value) name))))
+    (put-text-property 0 (length text) 'list-value value text)
+    (put-text-property 0 (length text) 'face 'crate-url text)
+    (put-text-property 0 (length text) 'mouse-face 'highlight text)
+    (put-text-property 0 (length text) 'follow-link t text)
+    (put-text-property 0 (length text) 'help-echo
+                       (format "View crate: %s" name) text)
+    text))
 
-;; A link is a text button of the type `crate-link'.  The type carries
-;; the face, the mouse face and the follow link rule, so every link
-;; answers the mouse the same way and a renderer names no mouse face of
-;; its own.  A button that opens a crate keeps its own action, because
-;; only a URL button opens a browser.
+(cl-defmethod list-value-visit ((value crate-link))
+  "Display the crate detail buffer of VALUE."
+  (find-crate (crate-link-name value)))
 
-(defun crate--button-url (button)
-  "Open the crates.io URL of BUTTON in a browser."
-  (when (integer-or-marker-p button)
-    (goto-char button))
-  (browse-url (button-get button 'crate-url)))
+(cl-defmethod list-value-things ((value crate-link))
+  "Return VALUE as the crates.io URL of its crate."
+  (list (cons 'url (concat crate--crates-io-url
+                           (crate-link-name value)))))
 
-(defvar-keymap crate-link-map
-  :doc "Keymap of a text button link.
-TAB folds the section of point instead of moving to the next
-link."
-  :parent button-map
-  "TAB" #'magit-section-toggle)
+;;; Detail maps
 
-(define-button-type 'crate-link
-  'action #'crate--button-url
-  'face 'crate-url
-  'mouse-face 'highlight
-  'follow-link t
-  'keymap crate-link-map
-  'help-echo "Open link")
+(cl-defstruct (crate-detail-row (:include list-row)
+                                (:constructor crate-detail-row-create))
+  "Row that supplies the detail map of one crate detail buffer.
+NAME is the crate name, DATA the crate record, and LOCAL-PATH the
+directory of a local crate, or nil for a database crate."
+  name
+  data
+  local-path)
 
-;;; Point keeping
+(cl-defun crate--row-key (name local-path)
+  "Return the detail row key of crate NAME.
+LOCAL-PATH distinguishes a local crate from its published namesake."
+  (list name local-path))
 
-;; A render erases the buffer, so `crate--render' records the line of
-;; point before the render and restores it after the render.  The
-;; record names the section of the line, the distance in lines from the
-;; start of that section and the column, and `magit-section' finds the
-;; section again through the value that it carries.  A render that
-;; drops the section of point leaves point at the start of the buffer.
+(cl-defmethod list-row-details ((row crate-detail-row))
+  "Return the detail map of ROW."
+  (crate--detail-map (crate-detail-row-name row)
+                     (crate-detail-row-data row)
+                     (crate-detail-row-local-path row)))
 
-(defun crate--line-record (position)
-  "Return a record of the line at POSITION, or nil.
-A line without a section holds no place to keep, so it has no
-record."
-  (when-let* ((section (magit-section-at position)))
-    (cons section
-          (list (- (line-number-at-pos position)
-                   (line-number-at-pos (oref section start)))
-                (- position (save-excursion
-                              (goto-char position)
-                              (line-beginning-position)))))))
-
-(defun crate--window-records ()
-  "Return a record of the buffer point and of the point of each window.
-The first record carries nil in place of a window, because a buffer
-can show in no window."
-  (cons (cons nil (crate--line-record (point)))
-        (mapcar (lambda (window)
-                  (cons window (crate--line-record (window-point window))))
-                (get-buffer-window-list (current-buffer) nil t))))
-
-(defun crate--restore-record (record)
-  "Move point to the line that RECORD names.
-A record of a section that the render dropped leaves point at the
-start of the buffer."
-  (pcase-let ((`(,section . (,line ,column)) record))
-    (when section
-      (unless (magit-section-goto-successor section line column)
-        (goto-char (point-min))))))
-
-(defun crate--goto-start ()
-  "Move the buffer point and every window point to the start of the buffer."
-  (goto-char (point-min))
-  (dolist (window (get-buffer-window-list (current-buffer) nil t))
-    (set-window-point window (point-min))))
-
-(defun crate--restore-window-records (records)
-  "Move the point of the buffer and of every window of RECORDS."
-  (dolist (record records)
-    (let ((window (car record)))
-      (cond
-       ((null window)
-        (crate--restore-record (cdr record)))
-       ((window-live-p window)
-        ;; A window keeps the point of the buffer point, so a restore
-        ;; for a window must not move the point of the buffer.
-        (save-excursion
-          (crate--restore-record (cdr record))
-          (set-window-point window (point))))))))
-
-;;; Sections
-
-;; A detail buffer is a tree of `magit-section' sections, so it folds,
-;; highlights and moves like a Magit buffer.  Every section carries a
-;; value that a later render finds again, which is how two things
-;; survive an erase: `magit-section' restores the folds through
-;; `magit-section-visibility-cache' (keyed by that value), and
-;; `crate--restore-record' puts point back on its line.
-;;
-;; `magit-section-inhibit-markers' stays on, because a marker per
-;; section end makes a render quadratic in the size of the module tree:
-;; four thousand sections take 1.4s with markers and 0.06s without.
-;; A crate buffer inserts once and then only reads, so plain positions
-;; serve until the next render rebuilds them.
-;; A heading therefore carries no colon.  With markers inhibited,
-;; `magit-insert-child-count' rewrites the heading of a section that
-;; ends in a colon after its children recorded their positions, so a
-;; fold would cut at the wrong place.  Instead `magit-insert-heading'
-;; writes the count into the heading string before the body starts,
-;; reads `magit-section-show-child-count' for it, and paints the number
-;; with `magit-section-child-count'.  A field label keeps its colon and
-;; carries the `crate-field-label' face, so a reader tells a field from
-;; a foldable section at a glance.
-
-(defun crate--child-count (count)
-  "Return COUNT for a section heading, or nil.
-A section without a child and a reader that turns
-`magit-section-show-child-count' off both get nil."
+(defun crate--data-value (data key)
+  "Return the value that DATA holds for KEY, or nil when absent or JSON null."
   (declare (side-effect-free t))
-  (and (> count 0) magit-section-show-child-count count))
-
-(defun crate--module-count (items)
-  "Return the number of sections that ITEMS inserts.
-An item named `:null' is a use import and starts no section."
-  (declare (side-effect-free t))
-  (crate--child-count
-   (cl-count-if-not (lambda (item) (eq (car item) :null)) items)))
-
-(defun crate-insert-field (key label)
-  "Insert the section of the field KEY, labelled LABEL.
-The section carries KEY as its value, so a render keeps point on
-the field."
-  (magit-insert-section (crate-field key)
-    (insert (format crate--field-label-format (concat label ":")))
-    (pcase key
-      ('name (insert (or (gethash "name" crate-data) crate-name)))
-      ('description (insert (crate--description)))
-      ('homepage (crate--insert-url-value "homepage"))
-      ('repository (crate--insert-repository))
-      ('documentation (crate--insert-documentation))
-      ('downloads (crate--insert-downloads))
-      ('path (crate--insert-path))
-      (_ (crate--insert-value (symbol-name key))))
-    (insert "\n")))
-
-(defun crate--insert-value (key)
-  "Insert the value of KEY from `crate-data'.
-Nothing follows the label when the value is nil or a JSON null."
-  (let ((value (gethash key crate-data)))
+  (let ((value (gethash key data)))
     (unless (or (null value) (eq value :null))
-      (insert value))))
+      value)))
 
-(defun crate--insert-url-value (key)
-  "Insert the URL of KEY from `crate-data' as a link."
-  (let ((url (gethash key crate-data)))
-    (unless (or (null url) (eq url :null))
-      (crate--insert-url url))))
+(defun crate--url-value (url)
+  "Return URL as a typed URL value or as plain text.
+A string with a URI scheme becomes a `url' record."
+  (if (and (stringp url)
+           (string-match-p "\\`[a-zA-Z][a-zA-Z0-9+.-]*:" url))
+      (url-generic-parse-url url)
+    url))
 
-(defun crate--insert-path ()
-  "Insert the local path of the crate, shortened for display."
-  (let ((path (gethash "path" crate-data)))
-    (unless (or (null path) (eq path :null))
-      (insert (crate--display-path path)))))
+(defun crate--field-value (key name data local-path)
+  "Return the detail value of field KEY for NAME and DATA.
+LOCAL-PATH is the directory of a local crate, or nil."
+  (pcase key
+    ('name
+     (when-let* ((display (or (crate--data-value data "name") name)))
+       (list-cell display 'crate-name-face)))
+    ('description
+     (let ((desc (crate--description data)))
+       (if (string-empty-p desc)
+           ""
+         (list-cell desc 'crate-description))))
+    ('homepage
+     (crate--url-value (crate--data-value data "homepage")))
+    ('repository
+     (crate--url-value (crate--data-value data "repository")))
+    ('documentation
+     (if-let* ((doc (crate--data-value data "documentation")))
+         (crate--url-value doc)
+       (crate--url-value
+        (format "https://docs.rs/%s"
+                (downcase (string-replace
+                           "_" "-"
+                           (or (crate--data-value data "name") name)))))))
+    ('latest_version
+     (when-let* ((version (crate--data-value data "latest_version")))
+       (list-cell version 'crate-version)))
+    ('license
+     (when-let* ((license (crate--data-value data "license")))
+       (list-cell license 'crate-license)))
+    ('downloads
+     (when-let* ((count (crate--data-value data "downloads")))
+       (list-cell (crate--format-downloads count) 'crate-id)))
+    ('updated_at
+     (when-let* ((date (crate--data-value data "updated_at")))
+       (list-cell date 'crate-date)))
+    ('path
+     (when-let* ((path (crate--data-value data "path")))
+       (list-path-create :path path
+                         :kind (and local-path 'directory))))
+    (_ (crate--data-value data (symbol-name key)))))
 
-(defun crate--insert-downloads ()
-  "Insert the download count of `crate-data', formatted for reading."
-  (when-let* ((count (gethash "downloads" crate-data)))
-    (insert (crate--format-downloads count))))
-
-(defun crate--insert-repository ()
-  "Insert the repository URL as a link, and select its local checkout.
-A local crate makes its own directory the `default-directory'."
-  (crate--insert-url-value "repository")
-  (if crate-local-path
-      (setq-local default-directory (file-name-as-directory crate-local-path))
-    (when-let* ((repo (gethash "repository" crate-data))
-                ((not (eq repo :null)))
-                (dir (crate--repository-directory repo)))
-      (when (file-exists-p dir)
-        (setq-local default-directory dir)))))
+(defun crate--field-details (name data local-path)
+  "Return the ordered field map of crate NAME with DATA.
+LOCAL-PATH is the directory of a local crate, or nil."
+  (mapcar (lambda (field)
+            (cons (cdr field)
+                  (crate--field-value (car field) name data local-path)))
+          crate-detail-fields))
 
 (defun crate--repository-directory (repo)
   "Return the local checkout directory of REPO, or nil."
@@ -1196,30 +1013,24 @@ A local crate makes its own directory the `default-directory'."
                                       (string-remove-prefix "https://" repo))
                       crate-repository-directory))))
 
-(defun crate--insert-documentation ()
-  "Insert the documentation URL, or a link to the docs.rs page."
-  (let ((doc (gethash "documentation" crate-data)))
-    (if (and doc (not (eq doc :null)))
-        (crate--insert-url doc)
-      (let ((url (format "https://docs.rs/%s"
-                         (downcase (string-replace "_" "-"
-                                                   (or (gethash "name" crate-data)
-                                                       crate-name))))))
-        (insert-text-button (crate--display-url url)
-                            :type 'crate-link
-                            'crate-url url
-                            'help-echo "Open documentation on docs.rs")))))
+(defun crate--set-default-directory (data local-path)
+  "Select the checkout of the crate described by DATA and LOCAL-PATH.
+A local crate sets its own directory; a database crate sets its
+local checkout when one exists."
+  (if local-path
+      (setq-local default-directory (file-name-as-directory local-path))
+    (when-let* ((repo (crate--data-value data "repository"))
+                ((stringp repo))
+                (dir (crate--repository-directory repo)))
+      (when (file-exists-p dir)
+        (setq-local default-directory dir)))))
 
-(defun crate-insert-fields ()
-  "Insert one field section per entry of `crate-detail-fields'."
-  (dolist (field crate-detail-fields)
-    (crate-insert-field (car field) (cdr field))))
-
-(defun crate--dependencies ()
-  "Return the dependency rows of the current crate."
-  (if crate-local-path
-      (gethash "dependencies" crate-data)
-    (crate--deps crate-name)))
+(defun crate--dependencies-of (name data local-path)
+  "Return the dependency rows of crate NAME with DATA.
+LOCAL-PATH selects the dependency list of a local crate."
+  (if local-path
+      (gethash "dependencies" data)
+    (crate--deps name)))
 
 (defun crate--dependency-target (dep local)
   "Return the version or the source column of dependency row DEP.
@@ -1242,175 +1053,146 @@ the table that names its origin."
           (when (memq (nth 3 dep) '(1 t))
             "  (optional)")))
 
-(defun crate-insert-dependencies ()
-  "Insert the Dependencies section of the current crate."
-  (when-let* ((deps (crate--dependencies)))
-    (insert "\n")
-    (magit-insert-section (crate-dependencies)
-      (magit-insert-heading (crate--child-count (length deps))
-                            "Dependencies")
-      (dolist (dep deps)
-        (let ((name (nth 0 dep))
-              (source (nth 4 dep)))
-          ;; A path or a git dependency has no crates.io page of its
-          ;; own, so its name stays plain text.
-          (if source
-              (insert name)
-            (insert-text-button name
-                                :type 'crate-link
-                                'action (lambda (_) (find-crate name))
-                                'help-echo (format "View crate: %s" name)
-                                'crate-url (concat crate--crates-io-url name)))
-          (insert (make-string (max (- 40 (length name)) 1) ?\s)
-                  (crate--dependency-target dep crate-local-path)
-                  (crate--dependency-note dep)
-                  "\n"))))))
+(defun crate--dependency-details (deps local-path)
+  "Return the detail map of dependency rows DEPS.
+LOCAL-PATH selects the local crate shape of the dependency targets."
+  (let ((counts (make-hash-table :test #'equal))
+        (used (make-hash-table :test #'equal))
+        (entries nil))
+    (dolist (dep deps (nreverse entries))
+      (let* ((name (or (nth 0 dep) "???"))
+             (source (nth 4 dep))
+             (occurrence (1+ (gethash name counts 0)))
+             (label (if (= occurrence 1)
+                        name
+                      (format "%s (%d)" name occurrence))))
+        (while (gethash label used)
+          (setq occurrence (1+ occurrence)
+                label (format "%s (%d)" name occurrence)))
+        (puthash name occurrence counts)
+        (puthash label t used)
+        (let ((key (if source
+                       label
+                     (list-value-text
+                      (crate-link-create :name name :label label))))
+              (value (concat (or (crate--dependency-target dep local-path) "")
+                             (crate--dependency-note dep))))
+          (push (cons key value) entries))))))
 
-(defun crate-insert-dependents ()
-  "Insert the Dependents section of the current crate.
-The heading marks a list that `crate-dependents-limit' cut with a
-plus sign."
-  (when-let* ((dependents (crate--dependents crate-name)))
-    (insert "\n")
-    (magit-insert-section (crate-dependents)
-      (if (and magit-section-show-child-count
-               (crate--dependents-truncated-p crate-name))
-          ;; `magit-insert-heading' formats a count it receives, so
-          ;; the whole heading carries its faces here.
-          (magit-insert-heading
-           (concat (propertize "Dependents " 'font-lock-face 'magit-section-heading)
-                   (propertize (format "(%d+)" (length dependents))
-                               'font-lock-face 'magit-section-child-count)))
-        (magit-insert-heading (crate--child-count (length dependents))
-                              "Dependents"))
-      (dolist (name dependents)
-        (insert-text-button name
-                            :type 'crate-link
-                            'action (lambda (_) (find-crate name))
-                            'help-echo (format "View crate: %s" name)
-                            'crate-url (concat crate--crates-io-url name))
-        (insert "\n")))))
+(defun crate--dependents-details (names truncated-p)
+  "Return the detail map of dependent crate NAMES.
+TRUNCATED-P adds a final line that says the list was cut."
+  (append
+   (mapcar (lambda (name)
+             (cons (list-value-text (crate-link-create :name name)) nil))
+           names)
+   (when truncated-p
+     (list (cons "…" "more dependents not shown")))))
 
-(defun crate-insert-modules ()
-  "Insert the Modules section of the current crate.
-It appears only when `crate-doc--json' answers, a build runs, or a
-build failed.  A local crate shows no section, because no rustdoc
-build feeds it yet."
-  (unless crate-local-path
-    (let* ((json (crate-doc--json crate-name))
-           (tree (and json (crate-doc--module-tree json)))
-           (failed (gethash (list crate-name crate-data-path) crate-doc--cache))
+(defun crate--module-label (item)
+  "Return the printed label of module tree ITEM.
+The label carries the kind tag and the doc summary with their faces."
+  (let ((name (car item))
+        (kind (cadr item))
+        (docs (cadddr item)))
+    (list-cell
+     (if kind (format "[%s] " kind) "") 'crate-version
+     (format "%s" name) nil
+     (if docs (format " — %s" docs) "") 'crate-description)))
+
+(defun crate--module-details (items)
+  "Return the detail map of module tree ITEMS.
+A module with children is a container section; a leaf is an item
+with a nil value.  An item named `:null' is a use import and adds no
+entry."
+  (let ((counts (make-hash-table :test #'equal))
+        (entries nil))
+    (dolist (item items (nreverse entries))
+      (unless (eq (car item) :null)
+        (let* ((base (crate--module-label item))
+               (count (1+ (gethash base counts 0)))
+               (label (if (= count 1)
+                          base
+                        (concat base (format " (%d)" count))))
+               (children (crate--module-details (caddr item))))
+          (puthash base count counts)
+          (push (cons label children) entries))))))
+
+(defun crate--modules-details (name local-path)
+  "Return the Modules section map of crate NAME, or nil.
+LOCAL-PATH selects a local crate, which shows no Modules section.
+The map is nil when no rustdoc build answered or runs for NAME."
+  (unless local-path
+    (let* ((json (crate-doc--json name))
+           (failed (gethash (list name crate-data-path) crate-doc--cache))
            (building (and crate-doc-enable
-                          (gethash crate-name crate-doc--in-flight))))
-      (when (or json failed building)
-        (insert "\n")
-        (magit-insert-section (crate-modules)
-          (magit-insert-heading (crate--module-count tree) "Modules")
-          (cond
-           (json
-            (crate-insert-module-items tree 0 ""))
-           (failed
-            (let ((reason (crate-doc--status-of crate-name)))
-              (insert (if reason
-                          (format "(rustdoc unavailable: %s)\n" reason)
-                        "(rustdoc unavailable)\n"))))
-           (building
-            (insert "(rustdoc build in progress…)\n"))))))))
+                          (gethash name crate-doc--in-flight))))
+      (cond
+       (json
+        (or (crate--module-details (crate-doc--module-tree json))
+            (make-hash-table :test #'equal)))
+       (failed
+        (let ((reason (crate-doc--status-of name)))
+          (list (cons (if reason
+                          (format "(rustdoc unavailable: %s)" reason)
+                        "(rustdoc unavailable)")
+                      nil))))
+       (building
+        (list (cons "(rustdoc build in progress…)" nil)))))))
 
-(defun crate-insert-module-items (items depth path)
-  "Insert ITEMS of the module tree at DEPTH, inside the module PATH.
-Each item becomes a section whose value is its full path, so the
-fold of a module and the line of point survive a render."
-  (dolist (item items)
-    (let ((name (car item))
-          (kind (cadr item))
-          (children (caddr item))
-          (docs (cadddr item)))
-      (unless (eq name :null)
-        (let ((identity (if (string-empty-p path)
-                            name
-                          (concat path "/" name))))
-          (magit-insert-section (crate-module identity)
-            (insert (make-string (* depth 2) ?\s) "- ")
-            (when kind
-              (insert (format "[%s] " kind)))
-            (insert name)
-            (when docs
-              (insert " — " docs))
-            (magit-insert-heading)
-            (when children
-              (crate-insert-module-items children (1+ depth) identity))))))))
+(defun crate--structure-details ()
+  "Return the Structure section map of the current crate."
+  (list (cons (list-value-text
+               (list-link-create
+                :text "open the crate tree"
+                :action #'crate-tree-show
+                :help "Open the item structure table"))
+              nil)))
+
+(defun crate--detail-map (name data local-path)
+  "Return the ordered detail map of crate NAME with DATA.
+LOCAL-PATH is the directory of a local crate, or nil."
+  (append
+   (crate--field-details name data local-path)
+   (when-let* ((deps (crate--dependencies-of name data local-path)))
+     (list (cons "Dependencies" (crate--dependency-details deps local-path))))
+   (when-let* ((dependents (crate--dependents name)))
+     (list (cons "Dependents"
+                 (crate--dependents-details
+                  dependents (crate--dependents-truncated-p name)))))
+   (when-let* ((modules (crate--modules-details name local-path)))
+     (list (cons "Modules" modules)))
+   (list (cons "Structure" (crate--structure-details)))))
 
 ;;; Major Mode
 
-(defun crate-insert-structure ()
-  "Insert the Structure section of the current crate.
-The section holds one button, which opens the item structure table
-of the crate that the buffer shows."
-  (insert "\n")
-  (magit-insert-section (crate-structure)
-    (magit-insert-heading "Structure")
-    (insert "  ")
-    (insert-text-button "open the crate tree"
-                        :type 'crate-link
-                        'action #'crate--structure-button
-                        'help-echo "Open the item structure table")
-    (insert "\n")))
-
-(defun crate--structure-button (_button)
-  "Open the crate tree of the crate that the buffer shows."
-  (crate-tree-show))
-
-(defun crate--thing-at-point-url ()
-  "Return the crates.io URL for a dependency crate name at point.
-Serves as a `thing-at-point-provider-alist' entry for `crate-mode'.
-Returns nil unless point is on text carrying a `crate-url'
-property."
-  (get-text-property (point) 'crate-url))
-
-(defun crate--thing-at-point-file ()
-  "Return the local crate path of the text at point, or nil.
-Serves as a `thing-at-point-provider-alist' entry for `crate-mode'.
-The `crate-path' text property holds the path that a shortened label
-stands for."
-  (get-text-property (point) 'crate-path))
-
 (defvar-keymap crate-mode-map
   :doc "Keymap for `crate-mode'."
-  :parent magit-section-mode-map
-  "RET" #'push-button
+  :parent list-detail-mode-map
   "w" #'crate-copy-dependency
   "S" #'crate-tree-show)
 
-(define-derived-mode crate-mode magit-section-mode "Crate"
+(define-derived-mode crate-mode list-detail-mode "Crate"
   "Major mode for displaying Rust crate details.
 
 Do not invoke this mode directly.  Use `find-crate' for a crates.io
 crate and `crate-visit-directory' for a local directory that holds
-a `Cargo.toml'.  `crate--render' inserts the buffer content after
-the mode is set up."
+a `Cargo.toml'.  The buffer prints the detail map of its row through
+`list-detail-mode', so fields align, sections fold, and typed values
+open through `list-value-visit'."
   :interactive nil
-  (setq-local font-lock-defaults '(crate-font-lock-keywords))
-  ;; See the comment above `crate-insert-field': a marker per section
-  ;; end makes a render quadratic in the size of the module tree.
-  ;; `magit-section-show-child-count' stays at its default, because the
-  ;; reader decides whether a heading carries its count.
   (setq-local magit-section-inhibit-markers t)
   (when crate-goto-address
     (goto-address-mode 1))
   (setq-local bookmark-make-record-function
               #'crate--bookmark-make-record-function)
   (setq-local revert-buffer-function #'crate--revert)
-  ;; Make dependency crate names detectable as crates.io URLs by
-  ;; `thing-at-point' / `browse-url-at-point', and a shortened path
-  ;; reachable as a file through its text property.
-  (setq-local thing-at-point-provider-alist
-              (cons '(url . crate--thing-at-point-url)
-                    (cons '(filename . crate--thing-at-point-file)
-                          thing-at-point-provider-alist)))
-  ;; `crate-data' is set after the mode (by `find-crate'), so the
-  ;; description isn't available here; `crate--render' fills the buffer.
   (setq-local list-buffers-directory nil))
+
+(defun crate--ensure-mode ()
+  "Enter `crate-mode' unless the current buffer already uses it."
+  (unless (derived-mode-p 'crate-mode)
+    (crate-mode)))
 
 (defun crate--revert (&optional _ignore-auto _noconfirm _preserve-modes)
   "Re-render the current crate buffer.
@@ -1425,28 +1207,16 @@ edited description or dependency list."
 (defun crate--render ()
   "Render the current crate detail buffer.
 Erases existing content first, so re-rendering is idempotent.
-Keeps point, its column and the point of every window on the same
-line, by the section of that line, and keeps the folds."
-  ;; The records come before the erase, because the erase removes the
-  ;; text that both the sections and the window points point into.
-  (let* ((fresh (= (point-min) (point-max)))
-         (records (unless fresh (crate--window-records))))
-    ;; Bind `inhibit-read-only' for the whole render: the buffer may
-    ;; already be read-only from a previous render.
-    (let ((inhibit-read-only t))
-      (erase-buffer)
-      (magit-insert-section (crate-detail)
-        (magit-run-section-hook 'crate-detail-sections-hook))
-      (font-lock-ensure)
-      (set-buffer-modified-p nil))
-    ;; Show the root section with the visibility cache off, so the cache
-    ;; holds an entry only for a section that a user folded or
-    ;; unfolded, and the hook that reads it stays cheap.
-    (let ((magit-section-cache-visibility nil))
-      (magit-section-show magit-root-section))
-    (if fresh
-        (crate--goto-start)
-      (crate--restore-window-records records))))
+Point and folds survive through `list-detail-render'."
+  (crate--set-default-directory crate-data crate-local-path)
+  (let ((row (crate-detail-row-create
+              :key (crate--row-key crate-name crate-local-path)
+              :name crate-name
+              :data crate-data
+              :local-path crate-local-path)))
+    (setq-local list-detail-row row)
+    (list-detail-render)
+    (set-buffer-modified-p nil)))
 
 
 ;;; Completion
@@ -1575,13 +1345,14 @@ crates.io URL loses its prefix and any trailing version path."
           (user-error "Crate database `%s' unreadable" crate-data-path)))
       (let ((bufname (format "Crate: %s" cand)))
         (crate--display-buffer bufname)
-        (crate-mode)
-        ;; Set the crate locals after `crate-mode' (whose
+        (crate--ensure-mode)
+        ;; Set the crate locals after the mode (whose
         ;; `kill-all-local-variables' would otherwise wipe them),
         ;; then render.  Re-rendering an existing buffer is safe:
         ;; `crate--render' erases first.
         (setq-local crate-name cand)
         (setq-local crate-data entry)
+        (setq-local crate-local-path nil)
         (crate--render)
         (run-hooks 'crate-visit-hook)))))
 
@@ -1620,8 +1391,8 @@ that the database does not hold."
                (bufname (format "Crate: %s (%s)" name
                                 (directory-file-name crate-dir))))
           (crate--display-buffer bufname)
-          (crate-mode)
-          ;; Set the crate locals after `crate-mode', whose
+          (crate--ensure-mode)
+          ;; Set the crate locals after the mode, whose
           ;; `kill-all-local-variables' would otherwise wipe them.
           (setq-local crate-name name)
           (setq-local crate-data record)
@@ -1698,43 +1469,82 @@ every other record to `find-crate'."
   "c" #'crate-browse-export-cargo
   "m" #'crate-browse-export-markdown)
 
+(defconst crate-browse--mouse-help
+  "mouse-2: open in another window, mouse-3: menu")
+
+(defun crate-browse--columns ()
+  "Return the column vector of `crate-browse-mode'."
+  (vector (list "Crate" 40 t
+                :min-width crate-browse-name-min-width)
+          (list "Version" (string-width "Version")
+                'crate-browse--version-lessp)
+          (list "Description" 0 nil
+                :min-width crate-browse-description-min-width)))
+
+(cl-defstruct (crate-browse-row (:include list-row)
+                                (:constructor crate-browse-row--create))
+  "Row of one crate in the browse table.
+NAME is the published crate name, DATA the crate record, and CELLS
+the printed cells."
+  name
+  data
+  cells)
+
+(cl-defmethod list-row-cells ((row crate-browse-row) _columns)
+  "Return the cells of ROW."
+  (crate-browse-row-cells row))
+
+(cl-defmethod list-row-visit ((row crate-browse-row))
+  "Display the detail buffer of ROW."
+  (find-crate (crate-browse-row-name row)))
+
+(cl-defmethod list-row-help-echo ((_row crate-browse-row))
+  "Return the mouse help of a browse row."
+  crate-browse--mouse-help)
+
+(cl-defmethod list-row-mouse-face ((_row crate-browse-row))
+  "Highlight the name cell of a browse row."
+  'highlight)
+
 (defvar-keymap crate-browse-mode-map
   :doc "Keymap for `crate-browse-mode'."
-  :parent tabulated-list-mode-map
+  :parent list-mode-map
   "RET" #'crate-browse-visit
+  "d" #'crate-browse-visit
   "C-c C-o" #'browse-url-at-point
   "o"   #'crate-browse-open-other-window
   "<mouse-2>" #'crate-browse-open-other-window-mouse
-  "<follow-link>" #'crate-browse--click-selects-row
+  "TAB" #'ignore
+  "<double-mouse-1>" #'ignore
   "b"   #'crate-browse-search-url
   "w"   #'crate-copy-dependency
   "S"   #'crate-tree-show
   "e"   crate-browse-export-map)
 
-(define-derived-mode crate-browse-mode tabulated-list-mode "Crate-Browse"
+(define-derived-mode crate-browse-mode list-mode "Crate-Browse"
   "Major mode for browsing Rust crates in a sortable table.
 
-The table shrinks its columns when the window is narrow."
+The table derives from `list-mode', so the columns fit the window,
+a header click sorts, and `{` and `}` resize a column."
   :interactive nil
-  (setq tabulated-list-format
-        [("Crate" 40 t)
-         ("Version" 12 crate-browse--version-lessp)
-         ("Description" 0 nil)])
-  (setq tabulated-list-padding 2)
-  (setq tabulated-list-sort-key '("Crate" . nil))
+  (setq-local list-mode-columns (crate-browse--columns))
+  (setq-local tabulated-list-padding 2)
+  (setq-local list-mode-default-sort-key '("Crate" . nil))
+  (setq-local list-mode-refresh-function #'crate-browse--reload)
+  (list-mode-init)
+  (hl-line-mode 1)
   ;; Make any cell of a row detectable as the crates.io URL of the
   ;; crate, so `browse-url-at-point' follows the row of point.
   (setq-local thing-at-point-provider-alist
               (cons '(url . crate-browse--thing-at-point-url)
                     thing-at-point-provider-alist))
-  (setq-local crate-browse--declared-widths (crate-browse--column-widths))
-  (setq-local crate-browse--canonical-widths crate-browse--declared-widths)
-  (tabulated-list-init-header)
-  (hl-line-mode 1)
-  (add-hook 'tabulated-list-revert-hook #'crate-browse--reload nil t)
-  (add-hook 'kill-buffer-hook #'crate-browse--cancel-fit nil t)
-  (setq-local tabulated-list-printer #'crate-browse--print-entry)
+  ;; The crate evil layer owns the browse keys; keep the generic list
+  ;; layer out of this table.
+  (setq-local list-mode-evil-auto-enable nil)
+  (when (bound-and-true-p list-mode-evil-mode)
+    (list-mode-evil-mode -1))
   (when (boundp 'context-menu-functions)
+    (remove-hook 'context-menu-functions #'list-mode-context-menu t)
     (add-hook 'context-menu-functions #'crate-browse--context-menu nil t))
   (setq-local bookmark-make-record-function
               #'crate-browse--bookmark-make-record))
@@ -1746,16 +1556,6 @@ The table shrinks its columns when the window is narrow."
 (defvar-local crate-browse--name-prefix nil
   "Buffer-local search term used for naming the browse buffer.")
 (put 'crate-browse--name-prefix 'permanent-local t)
-
-(defvar-local crate-browse--declared-widths nil
-  "Column widths that `crate-browse-mode' declares.
-Neither a window fit nor a bookmark changes this list.")
-
-(defvar-local crate-browse--canonical-widths nil
-  "Column widths that a window fit starts from.
-A bookmark may replace it with the widths that it saved.")
-
-(defvar-local crate-browse--fit-timer nil)
 
 (defconst crate--version-re
   "\\`\\([0-9]+\\)\\(?:\\.\\([0-9]+\\)\\)?\\(?:\\.\\([0-9]+\\)\\)?\\(?:-\\([^+]+\\)\\)?\\(?:\\+.*\\)?\\'"
@@ -1834,58 +1634,74 @@ A cell holds a string or a cons of a label and button properties."
         ((consp cell) (format "%s" (car cell)))
         (t "")))
 
+(defun crate-browse--row-version (row)
+  "Return the version of browse ROW, or an empty string."
+  (declare (side-effect-free t))
+  (let ((version (gethash "latest_version" (crate-browse-row-data row))))
+    (if (and (stringp version) (not (string-empty-p version)))
+        version
+      "")))
+
 (defun crate-browse--version-lessp (a b)
-  "Return non-nil when `tabulated-list' entry A sorts before B.
+  "Return non-nil when browse row A sorts before B by version.
 The Version column compares semvers rather than the strings it
 prints."
   (declare (side-effect-free t))
-  (crate--version-lessp (crate-browse--cell-text (aref (cadr a) 1))
-                        (crate-browse--cell-text (aref (cadr b) 1))))
+  (crate--version-lessp (crate-browse--row-version a)
+                        (crate-browse--row-version b)))
 
 (defun crate-browse--entry (name data)
-  "Return a `tabulated-list' entry for crate NAME with DATA."
+  "Return a browse row for crate NAME with DATA."
   (declare (side-effect-free t))
-  (let ((desc (gethash "description" data))
-        (version (gethash "latest_version" data)))
-    (list name
-          (vector (propertize name 'face 'crate-name-face
-                              'crate-url (concat crate--crates-io-url name))
-                  (propertize (or version "") 'face 'crate-version)
-                  (propertize (if (and desc (not (eq desc :null)))
-                                  (string-limit (string-replace "\n" " " desc)
-                                                crate-annotation-width)
-                                "")
-                              'face 'crate-description)))))
+  (let* ((desc (gethash "description" data))
+         (version (gethash "latest_version" data))
+         (version-text (if (and (stringp version)
+                                (not (string-empty-p version)))
+                           (string-limit version
+                                         crate-browse-version-max-width)
+                         ""))
+         (desc-text (if (and desc (not (eq desc :null)))
+                        (string-limit (string-replace "\n" " " desc)
+                                      crate-annotation-width)
+                      "")))
+    (crate-browse-row--create
+     :key name
+     :name name
+     :data data
+     :cells (vector (list-cell name 'crate-name-face)
+                    (list-cell version-text 'crate-version)
+                    (list-cell desc-text 'crate-description)))))
 
 (defun crate-browse--entry-less (a b)
-  "Return non-nil if tabulated-list entry A sorts before B by name."
+  "Return non-nil if browse row A sorts before B by name."
   (declare (side-effect-free t))
-  (string< (car a) (car b)))
+  (string< (crate-browse-row-name a)
+           (crate-browse-row-name b)))
 
 (defun crate-browse--entries (&optional name-list)
-  "Generate `tabulated-list-entries' for all crates.
-When NAME-LIST is non-nil, only include entries whose names
-appear in the list.  The entries are sorted by name, because hash
-iteration order is not."
+  "Generate the browse rows for all crates.
+When NAME-LIST is non-nil, only include rows whose names appear in
+the list.  The rows are sorted by name, because hash iteration order
+is not."
   (let ((items (crate--list))
-        entries)
+        rows)
     (when items
       (if name-list
-          (dolist (name name-list (sort entries #'crate-browse--entry-less))
+          (dolist (name name-list (sort rows #'crate-browse--entry-less))
             (let ((data (or (gethash name items)
                             (gethash (crate--canonical-name name) items))))
               (when data
                 (push (crate-browse--entry (or (gethash "name" data) name) data)
-                      entries))))
+                      rows))))
         (maphash (lambda (key data)
                    (push (crate-browse--entry (or (gethash "name" data) key) data)
-                         entries))
+                         rows))
                  items)
-        (setq entries (sort entries #'crate-browse--entry-less))))))
+        (sort rows #'crate-browse--entry-less)))))
 
 (defun crate-browse--current-name ()
   "Return the crate name at point, or signal an error."
-  (or (tabulated-list-get-id)
+  (or (list-mode-key-at-point)
       (user-error "No crate on this line")))
 
 (defun crate-browse--thing-at-point-url ()
@@ -1893,37 +1709,10 @@ iteration order is not."
 Serves as a `thing-at-point-provider-alist' entry for
 `crate-browse-mode'."
   (declare (side-effect-free t))
-  (or (crate--thing-at-point-url)
-      (when-let* ((name (tabulated-list-get-id)))
-        (concat crate--crates-io-url name))))
+  (when-let* ((name (list-mode-key-at-point)))
+    (concat crate--crates-io-url name)))
 
 ;;; Mouse and context menu
-
-(defconst crate-browse--mouse-help
-  "mouse-2: open in another window, mouse-3: menu")
-
-(defun crate-browse--print-entry (id columns)
-  "Print one table row for ID and COLUMNS, then add its mouse help.
-The whole row explains the mouse, and the name cell carries
-`mouse-face'."
-  (let ((beg (point)))
-    (tabulated-list-print-entry id columns)
-    (when id
-      (let* ((end (1- (point)))
-             (text (crate-browse--cell-text (aref columns 0)))
-             (name-start (+ beg tabulated-list-padding))
-             (name-end (min (+ name-start (string-width text)) end)))
-        (add-text-properties beg end (list 'help-echo crate-browse--mouse-help))
-        (when (< name-start name-end)
-          (add-text-properties name-start name-end
-                               '(mouse-face highlight)))))))
-
-(defun crate-browse--click-selects-row (&rest _ignored)
-  "Return nil, so one click selects a row and follows no link.
-`tabulated-list-mode-map' binds `follow-link' to `mouse-face', and
-that value turns a click on a marked cell into a `mouse-2' event.
-The middle button opens a detail buffer."
-  nil)
 
 (defun crate-browse--context-command (position buffer function)
   "Return a command that moves point to POSITION in BUFFER, then calls FUNCTION.
@@ -1978,151 +1767,6 @@ A click below the last row adds nothing."
           '(menu-item "Refresh" revert-buffer))))
     menu))
 
-;;; Column widths
-
-(defun crate-browse--column-widths ()
-  "Return the current width of every column of the table."
-  (declare (side-effect-free t))
-  (mapcar (lambda (column) (nth 1 column))
-          (append tabulated-list-format nil)))
-
-(defun crate-browse--format-widths (format widths)
-  "Return a copy of FORMAT with the widths of WIDTHS.
-`tabulated-list-format' may share constant lists across buffers, so
-copy a column before it changes."
-  (declare (pure t) (side-effect-free t))
-  (apply #'vector
-         (cl-mapcar (lambda (column width)
-                      (let ((copy (copy-sequence column)))
-                        (setcar (cdr copy) width)
-                        copy))
-                    (append format nil)
-                    widths)))
-
-(defun crate-browse--longest-cell (entries column)
-  "Return the width of the widest cell of ENTRIES in COLUMN."
-  (declare (pure t) (side-effect-free t))
-  (let ((longest 0))
-    (dolist (entry entries longest)
-      (setq longest
-            (max longest
-                 (string-width
-                  (crate-browse--cell-text (aref (cadr entry) column))))))))
-
-(defun crate-browse--content-widths (entries)
-  "Return the declared widths with the Version column sized to ENTRIES.
-The header label is the floor, so the label never truncates."
-  (declare (side-effect-free t))
-  (let* ((widths (append (or crate-browse--declared-widths
-                             (crate-browse--column-widths))
-                         nil))
-         (header (string-width (car (aref tabulated-list-format 1))))
-         (longest (crate-browse--longest-cell entries 1)))
-    (setcar (nthcdr 1 widths)
-            (min crate-browse-version-max-width
-                 (max header longest)))
-    widths))
-
-(defun crate-browse--base-widths ()
-  "Return the widths that a window fit starts from."
-  (declare (side-effect-free t))
-  (crate-browse--content-widths tabulated-list-entries))
-
-(defun crate-browse--fit-widths (widths budget)
-  "Return WIDTHS shrunk to fit BUDGET columns.
-The last column takes the remaining space, and the columns before
-it give way: a middle column shrinks to 8 and the Crate column to
-`crate-browse-name-min-width'."
-  (declare (side-effect-free t))
-  (let* ((last (1- (length widths)))
-         (fitted (append widths nil))
-         (fixed (let ((total tabulated-list-padding))
-                  (dotimes (index last)
-                    (setq total (+ total (nth index fitted) 1)))
-                  total))
-         (over (- (+ fixed crate-browse-description-min-width) budget)))
-    (cl-labels ((shrink (index floor)
-                  (when (> over 0)
-                    (let* ((room (max (- (nth index fitted) floor) 0))
-                           (take (min room over)))
-                      (setcar (nthcdr index fitted)
-                              (- (nth index fitted) take))
-                      (setq over (- over take))))))
-      (let ((index (1- last)))
-        (while (>= index 1)
-          (shrink index 8)
-          (setq index (1- index))))
-      (when (> last 0)
-        (shrink 0 crate-browse-name-min-width)))
-    fitted))
-
-(defun crate-browse--fit (window)
-  "Return a `tabulated-list-format' that fits WINDOW, or nil.
-Answers nil when the current widths already fit."
-  (declare (side-effect-free t))
-  (when (and (windowp window) crate-browse--canonical-widths)
-    (let* ((current (crate-browse--column-widths))
-           (target (crate-browse--fit-widths crate-browse--canonical-widths
-                                             (window-width window))))
-      (unless (equal target current)
-        (crate-browse--format-widths tabulated-list-format target)))))
-
-(defun crate-browse--fit-format ()
-  "Fit the columns to the window that shows this buffer, without a reprint.
-The browse command runs this before its first print, because that
-print lands in the selected window."
-  (setq-local crate-browse--canonical-widths (crate-browse--base-widths))
-  (when-let* ((fitted (crate-browse--fit (or (get-buffer-window nil t)
-                                             (selected-window)))))
-    (setq tabulated-list-format fitted)
-    (tabulated-list-init-header)))
-
-(defun crate-browse--refit (window)
-  "Fit the columns of WINDOW to WINDOW, and reprint on a change."
-  (when (and (window-live-p window)
-             (buffer-live-p (window-buffer window)))
-    (with-current-buffer (window-buffer window)
-      (setq crate-browse--fit-timer nil)
-      (when-let* ((fitted (crate-browse--fit window)))
-        (setq tabulated-list-format fitted)
-        (tabulated-list-init-header)
-        (tabulated-list-print t)))))
-
-(defun crate-browse--refit-p ()
-  "Return non-nil when the current table may refit after a resize."
-  (declare (side-effect-free t))
-  (or (null crate-browse-refit-max-entries)
-      (not (listp tabulated-list-entries))
-      (<= (length tabulated-list-entries) crate-browse-refit-max-entries)))
-
-(defun crate-browse--schedule-refit (buffer window)
-  "Refit BUFFER for WINDOW after the current redisplay.
-Redisplay runs the window size hook, so the reprint waits for a
-timer.  One pending timer per buffer is enough."
-  (when (and (buffer-live-p buffer)
-             (not (timerp (buffer-local-value 'crate-browse--fit-timer
-                                              buffer)))
-             (with-current-buffer buffer (crate-browse--refit-p)))
-    (with-current-buffer buffer
-      (setq crate-browse--fit-timer
-            (run-at-time 0 nil #'crate-browse--refit window)))))
-
-(defun crate-browse--cancel-fit ()
-  "Cancel a pending window size refit of the current table buffer."
-  (when (timerp crate-browse--fit-timer)
-    (cancel-timer crate-browse--fit-timer)
-    (setq crate-browse--fit-timer nil)))
-
-(defun crate-browse--window-size-changed (frame)
-  "Refit the crate tables shown in the windows of FRAME."
-  (dolist (window (window-list frame 'nomini))
-    (when (buffer-local-value 'crate-browse--canonical-widths
-                              (window-buffer window))
-      (crate-browse--schedule-refit (window-buffer window) window))))
-
-(add-hook 'window-size-change-functions #'crate-browse--window-size-changed)
-
-
 (defun crate-browse-visit ()
   "Display details for the crate at point."
   (interactive)
@@ -2146,7 +1790,7 @@ timer.  One pending timer per buffer is enough."
 (defun crate-browse-open-other-window ()
   "Open the crate at point in another window."
   (interactive)
-  (crate-browse--display (tabulated-list-get-id)
+  (crate-browse--display (list-mode-key-at-point)
                         crate--other-window-action))
 
 (defun crate-browse--name-at-event (event)
@@ -2157,8 +1801,8 @@ timer.  One pending timer per buffer is enough."
     (when (and (windowp window) (integer-or-marker-p position))
       (with-current-buffer (window-buffer window)
         (save-excursion
-          (goto-char position)
-          (tabulated-list-get-id))))))
+          (goto-char (min position (point-max)))
+          (list-mode-key-at-point))))))
 
 (defun crate-browse-open-other-window-mouse (event)
   "Open the table row under mouse click EVENT in another window."
@@ -2174,17 +1818,14 @@ timer.  One pending timer per buffer is enough."
 ;;; Export
 
 (defun crate-browse--rows ()
-  "Return the rows of the current table buffer in display order.
-Each row is a cons of its entry ID and its column vector, and a
-line without an entry adds no row."
-  (save-excursion
-    (goto-char (point-min))
-    (let (rows)
-      (while (not (eobp))
-        (when-let* ((columns (tabulated-list-get-entry)))
-          (push (cons (tabulated-list-get-id) columns) rows))
-        (forward-line 1))
-      (nreverse rows))))
+  "Return the printed browse rows in display order."
+  (mapcar #'car (list-mode-visible-rows)))
+
+(defun crate-browse--row-export-cells (row)
+  "Return the cells of ROW for export, with the full Version text."
+  (let ((cells (copy-sequence (crate-browse-row-cells row))))
+    (aset cells 1 (list-cell (crate-browse--row-version row) 'crate-version))
+    cells))
 
 (defun crate-browse--export-cell (cell)
   "Return table CELL as plain text on one line.
@@ -2197,10 +1838,10 @@ The face of a cell goes away with the properties."
 
 (defun crate-browse--export-markdown (rows)
   "Return ROWS as a Markdown table.
-The header names the columns of `tabulated-list-format'."
+The header names the columns of `list-mode-columns'."
   (declare (side-effect-free t))
   (let* ((labels (mapcar (lambda (column) (car column))
-                         (append tabulated-list-format nil)))
+                         (append list-mode-columns nil)))
          (line (lambda (cells)
                  (concat "| "
                          (mapconcat (lambda (text)
@@ -2213,8 +1854,10 @@ The header names the columns of `tabulated-list-format'."
                                        labels "")))
          (body '()))
     (dolist (row rows)
-      (push (funcall line (mapcar #'crate-browse--export-cell
-                                  (append (cdr row) nil)))
+      (push (funcall line
+                     (mapcar #'crate-browse--export-cell
+                             (append (crate-browse--row-export-cells row)
+                                     nil)))
             body))
     (concat (mapconcat #'identity
                        (cons header (cons separator (nreverse body)))
@@ -2228,8 +1871,8 @@ The header names the columns of `tabulated-list-format'."
       ""
     (concat (mapconcat (lambda (row)
                          (crate--dependency-line
-                          (car row)
-                          (crate-browse--export-cell (aref (cdr row) 1))))
+                          (crate-browse-row-name row)
+                          (crate-browse--row-version row)))
                        rows "\n")
             "\n")))
 
@@ -2266,12 +1909,34 @@ The export follows the current sort and the filter."
                                (crate-browse--rows))))
 
 (defun crate-browse--reload ()
-  "Rebuild `tabulated-list-entries' from the buffer-local filter.
-The `tabulated-list-revert-hook' of a browse buffer calls this, so
+  "Rebuild the table rows from the buffer-local filter.
+The refresh function of a browse buffer calls this, so
 `revert-buffer' (`g') keeps the filter."
-  (setq tabulated-list-entries
-        (crate-browse--entries crate-browse--name-list))
-  (crate-browse--fit-format))
+  (list-mode-set-rows (crate-browse--entries crate-browse--name-list)))
+
+(defun crate-browse--refit-p ()
+  "Return non-nil when the current crate table may refit on a resize."
+  (declare (side-effect-free t))
+  (or (null crate-browse-refit-max-entries)
+      (<= (length list-mode-rows) crate-browse-refit-max-entries)))
+
+(defun crate-browse--skip-resize-reprint (window)
+  "Return non-nil when WINDOW shows a large crate table."
+  (with-current-buffer (window-buffer window)
+    (and (derived-mode-p 'crate-browse-mode)
+         (not (crate-browse--refit-p)))))
+
+(defun crate-browse--window-size-changed (original frame)
+  "Call ORIGINAL on FRAME, skipping large crate tables.
+ORIGINAL is the advised `list-mode--window-size-changed'."
+  (let ((windows (window-list frame 'no-minibuffer)))
+    (cl-letf (((symbol-function 'window-list)
+               (lambda (&rest _)
+                 (cl-remove-if #'crate-browse--skip-resize-reprint windows))))
+      (funcall original frame))))
+
+(advice-add 'list-mode--window-size-changed :around
+            #'crate-browse--window-size-changed)
 
 (defun crate--filter-by-name (name-prefix)
   "Return a list of crate names from the live cache matching NAME-PREFIX.
@@ -2292,33 +1957,37 @@ NAME-PREFIX matches as a substring (not a prefix)."
   `(,(format "Crates: %s"
              (or crate-browse--name-prefix "all"))
     (name-prefix . ,crate-browse--name-prefix)
-    (sort-key . ,tabulated-list-sort-key)
-    (widths . ,(crate-browse--column-widths))
+    (sort-key . ,(list-mode-sort-key))
+    (width-deltas . ,(copy-alist list-mode--width-deltas))
     (handler . crate-browse--bookmark-jump)))
 
 (defun crate-browse--restore-state (bookmark)
-  "Restore the sort key and column widths that BOOKMARK holds.
-A sort key that names no column and a width list that does not
-match the table are ignored, so an old bookmark still opens."
-  (let ((sort-key (alist-get 'sort-key bookmark))
-        (widths (alist-get 'widths bookmark))
-        (columns (append tabulated-list-format nil))
-        (restored nil))
-    (when (derived-mode-p 'crate-browse-mode)
+  "Restore the sort key and column deltas that BOOKMARK holds.
+A sort key that names no sortable column and a delta list that does
+not match the table are ignored, so an old bookmark still opens."
+  (when (derived-mode-p 'crate-browse-mode)
+    (let* ((columns (append list-mode-columns nil))
+           (sort-key (alist-get 'sort-key bookmark))
+           (deltas (alist-get 'width-deltas bookmark))
+           (changed nil))
       (when (and (consp sort-key)
-                 (member (car sort-key) (mapcar #'car columns)))
-        (setq tabulated-list-sort-key (cons (car sort-key) (cdr sort-key))
-              restored t))
-      (when (and (listp widths)
-                 (cl-every #'integerp widths)
-                 (= (length widths) (length columns)))
-        (setq tabulated-list-format
-              (crate-browse--format-widths tabulated-list-format widths)
-              restored t)
-        (setq-local crate-browse--canonical-widths widths))
-      (when restored
-        (tabulated-list-init-header)
-        (tabulated-list-print t)))))
+                 (let ((column (assoc (car sort-key) columns)))
+                   (and column (nth 2 column))))
+        (let ((wanted (cons (car sort-key) (and (cdr sort-key) t))))
+          (unless (equal list-mode--sort-key wanted)
+            (setq-local list-mode--sort-key wanted)
+            (setq changed t))))
+      (when (and (consp deltas)
+                 (cl-every (lambda (entry)
+                             (and (consp entry)
+                                  (integerp (cdr entry))
+                                  (assoc (car entry) columns)))
+                           deltas))
+        (unless (equal list-mode--width-deltas deltas)
+          (setq-local list-mode--width-deltas (copy-alist deltas))
+          (setq changed t)))
+      (when changed
+        (list-mode-reprint)))))
 
 (defun crate-browse--bookmark-jump (bookmark)
   "Restore a crate browse BOOKMARK.
@@ -2344,10 +2013,11 @@ in separate buffers."
     (with-current-buffer buf
       (crate-browse-mode)
       (setq-local crate-browse--name-list name-list)
-      (setq-local crate-browse--name-prefix name-prefix)
-      (crate-browse--reload)
-      (tabulated-list-print))
-    (switch-to-buffer buf)))
+      (setq-local crate-browse--name-prefix name-prefix))
+    (switch-to-buffer buf)
+    (with-current-buffer buf
+      (crate-browse--reload))
+    buf))
 
 
 ;;; Dependency Copy
@@ -2451,27 +2121,22 @@ the extent of a `shr-url'."
            (min (1+ (point)) (point-max)) property nil (point-min))
           (next-single-property-change (point) property nil (point-max)))))
 
+(defun crate--embark-target-value (thing kind)
+  "Return an Embark target of THING with KIND from the value at point.
+THING is a key of `list-value-things', such as `url' or `filename',
+and KIND is the Embark target type, such as `url' or `file'."
+  (when-let* ((value (list-value-at-point))
+              (target (cdr (assq thing (list-value-things value))))
+              (bounds (crate--property-bounds 'list-value)))
+    (cons kind (cons target bounds))))
+
 (defun crate--embark-target-url-at-point ()
-  "Target the real URL of the display text at point.
-`embark-target-url-at-point' reads the URL through `thing-at-point',
-which answers from the `crate-url' property, but it takes the bounds
-from `thing-at-point-bounds-of-url-at-point', which parses the buffer
-text.  A short label therefore gives a span that starts inside the
-label, or no span at all when the URL regexp cannot parse it.  This
-finder reads the property for both, and answers nil in every buffer
-without one."
-  (when-let* ((url (get-text-property (point) 'crate-url))
-              (bounds (crate--property-bounds 'crate-url)))
-    (cons 'url (cons url bounds))))
+  "Target the real URL of the typed value at point."
+  (crate--embark-target-value 'url 'url))
 
 (defun crate--embark-target-file-at-point ()
-  "Target the real path of the display text at point.
-A shortened path defeats `ffap-file-at-point', which reads the buffer
-text.  This finder reads the `crate-path' text property instead, and
-answers nil in every buffer without one."
-  (when-let* ((path (get-text-property (point) 'crate-path))
-              (bounds (crate--property-bounds 'crate-path)))
-    (cons 'file (cons path bounds))))
+  "Target the real path of the typed value at point."
+  (crate--embark-target-value 'filename 'file))
 
 (with-eval-after-load 'embark
   (defvar-keymap crate-embark-map

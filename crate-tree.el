@@ -1866,9 +1866,9 @@ outlived the load turns it off here."
                  (bound-and-true-p list-mode-evil-mode))
         (list-mode-evil-mode -1)))))
 
-;; `list-mode' adds its own hook while it loads, and this file requires
-;; it first, so this function runs after the setup that it undoes.
-(add-hook 'evil-after-load-hook #'crate-tree--disable-list-evil)
+;; `list-mode' adds its own hook at the default depth, so depth 90 runs
+;; this undo after the setup that it undoes.
+(add-hook 'evil-after-load-hook #'crate-tree--disable-list-evil 90)
 
 ;;; Embark
 

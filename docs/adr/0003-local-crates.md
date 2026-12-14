@@ -10,7 +10,7 @@ cargo metadata --no-deps --offline --format-version 1
 
 then maps the answer onto the record shape that a database row builds.
 `crate-local-path` tells the buffer that the record came from a
-directory, and the section inserters branch on it only where the two
+directory, and the detail map builder branches on it only where the two
 sources truly differ.
 
 The buffer is named `Crate: <name> (<path>)`, so a local checkout and

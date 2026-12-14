@@ -63,7 +63,7 @@
 (require 'evil)
 
 (declare-function crate--dependency-line "crate" (name version))
-(declare-function crate-browse--cell-text "crate" (cell))
+(declare-function crate-browse--row-version "crate" (row))
 (declare-function crate-browse-export-cargo "crate" ())
 (declare-function crate-browse-export-markdown "crate" ())
 (declare-function crate-browse-open-other-window "crate" ())
@@ -82,8 +82,14 @@
 (declare-function crate-tree-sort "crate-tree" ())
 (declare-function crate-tree-toggle "crate-tree" ())
 (declare-function crate-tree-toggle-public "crate-tree" ())
+(declare-function list-detail-visit-value "list-mode-detail" ())
+(declare-function list-mode-evil-mode "list-mode-evil" (&optional arg))
 (declare-function list-mode-narrow-column "list-mode" ())
+(declare-function list-mode-row-at-point "list-mode" ())
+(declare-function list-mode-sort "list-mode" (&optional argument))
 (declare-function list-mode-widen-column "list-mode" ())
+(declare-function list-row-key "list-mode" (row))
+(defvar evil-after-load-hook)
 (declare-function crate-tree-unfold "crate-tree" ())
 (declare-function crate-tree-visit "crate-tree" ())
 (defvar crate--crates-io-url)
@@ -100,7 +106,7 @@ until a user calls `crate-evil-mode'."
 ;;; Keys
 
 (defvar crate-evil-detail-keys
-  '(([remap evil-ret] . push-button)
+  '(([remap evil-ret] . list-detail-visit-value)
     ;; TAB is C-i, the jump of the evil jump list, in the normal
     ;; state.  A detail buffer folds the section of point instead.
     ("TAB" . magit-section-toggle)
@@ -115,11 +121,12 @@ until a user calls `crate-evil-mode'."
 
 (defvar crate-evil-browse-keys
   '(([remap evil-ret] . crate-browse-visit)
+    ("d" . crate-browse-visit)
     ([remap evil-open-below] . crate-browse-open-other-window)
     ([remap evil-change] . crate-browse-search-url)
     ([remap evil-yank] . crate-copy-dependency)
     ([remap evil-yank-line] . crate-copy-dependency)
-    ([remap evil-change-whole-line] . tabulated-list-sort)
+    ([remap evil-change-whole-line] . list-mode-sort)
     ([remap evil-record-macro] . quit-window)
     ("gr" . revert-buffer)
     ("gc" . crate-browse-export-cargo)
@@ -174,11 +181,9 @@ below as commands of their own.")
 
 (defun crate-evil--row-dependency-line ()
   "Return the `Cargo.toml' line of the table row at point."
-  (let ((name (tabulated-list-get-id)))
-    (when name
-      (crate--dependency-line
-       name
-       (crate-browse--cell-text (aref (tabulated-list-get-entry) 1))))))
+  (when-let* ((row (list-mode-row-at-point))
+              (name (list-row-key row)))
+    (crate--dependency-line name (crate-browse--row-version row))))
 
 (defun crate-evil-browse-copy-dependencies (start end)
   "Copy the dependency lines of the rows between START and END.
@@ -269,6 +274,10 @@ A `[remap COMMAND]' vector passes through unchanged."
 
 (defun crate-evil--maybe-enable ()
   "Enable the matching local evil mode in the current buffer."
+  (when (and (or (derived-mode-p 'crate-browse-mode)
+                 (derived-mode-p 'crate-tree-mode))
+             (bound-and-true-p list-mode-evil-mode))
+    (list-mode-evil-mode -1))
   (cond
    ((derived-mode-p 'crate-mode)
     (crate-evil-detail-mode 1))
@@ -276,6 +285,19 @@ A `[remap COMMAND]' vector passes through unchanged."
     (crate-evil-browse-mode 1))
    ((derived-mode-p 'crate-tree-mode)
     (crate-evil-tree-mode 1))))
+
+(defun crate-evil--disable-list-evil ()
+  "Turn the generic list-mode evil layer off in crate table buffers."
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer
+      (when (and (or (derived-mode-p 'crate-browse-mode)
+                     (derived-mode-p 'crate-tree-mode))
+                 (bound-and-true-p list-mode-evil-mode))
+        (list-mode-evil-mode -1)))))
+
+(add-hook 'evil-after-load-hook #'crate-evil--disable-list-evil 90)
+(when (featurep 'evil)
+  (crate-evil--disable-list-evil))
 
 (defun crate-evil--disable ()
   "Disable every local evil mode in the current buffer."

@@ -23,7 +23,7 @@ _Avoid_: Path dependency, workspace crate, unpublished crate
 **Crate record**:
 The hash table in `crate-data` that one detail buffer reads. A database
 row builds one, and `cargo metadata` builds one for a local crate, so
-every section inserter serves both sources.
+one detail map builder serves both sources.
 
 **Dependency row**:
 One line of the Dependencies section. A database row holds
@@ -44,22 +44,28 @@ after leaf items in the module tree.
 
 **Detail buffer**:
 The read-only buffer that one crate opens in, named `Crate: <name>` and
-rendered by `crate--render`.
+rendered by `crate--render`. `crate-mode` derives from `list-detail-mode`
+and prints the detail map of a `crate-detail-row`.
 _Avoid_: Page, view
+
+**Detail map**:
+The ordered alist that `list-row-details` answers for a `crate-detail-row`.
+A container map value is a section, a scalar is a field, and a sequence
+joins its elements.
 
 **Section**:
 One collapsible region of a detail buffer, carried by a `magit-section`
-object with a type and a value. The groups are the field lines,
-Dependencies, Dependents and Modules, and every module-tree item is a
-section of its own.
+object whose value is the key path of the map entry. The groups are
+Dependencies, Dependents, Modules and Structure, and every module-tree
+item is a nested map entry.
 
 **Field**:
-One line of a detail buffer that shows a value of the crate metadata,
-such as Version or Downloads. A field is a section whose value is the
-column name of the SQLite row.
+One line of a detail buffer that shows a scalar value of the crate
+metadata, such as Version or Downloads. Its map key is the label from
+`crate-detail-fields`.
 _Avoid_: Property, attribute
 
-**Section inserter**:
-A function that inserts one section of a detail buffer, listed in
-`crate-detail-sections-hook`. It takes no arguments and reads
-`crate-name` and `crate-data`.
+**Typed value**:
+A value that knows its text, face, action and `thing-at-point` form: a
+`url` record, a `list-path`, a `list-link` or a `crate-link`, beside the
+plain strings, numbers and face runs that `list-value-text` prints.

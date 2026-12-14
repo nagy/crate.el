@@ -3,15 +3,15 @@
 ## Purpose
 
 Emacs Lisp package that browses Rust crates from a local crates.io SQLite
-database. It renders a `magit-section` detail buffer, a `tabulated-list`
-browse table, and an item table of a crate from rustdoc JSON. The rustdoc
-builds run through Nix, or through `cargo doc` for a local crate. Requires
-Emacs 31.1. License: AGPL3+. `README.org` holds the user-facing behaviour
-and every key binding.
+database. It renders a detail buffer through the `list-mode` detail layer,
+a `list-mode` browse table, and an item table of a crate from rustdoc
+JSON. The rustdoc builds run through Nix, or through `cargo doc` for a
+local crate. Requires Emacs 31.1. License: AGPL3+. `README.org` holds the
+user-facing behaviour and every key binding.
 
 ## Layout
 
-- `crate.el`: database access, crate records, detail buffer, browse table, links, Embark targets.
+- `crate.el`: database access, crate records, detail map and buffer, browse table, typed values, Embark targets.
 - `crate-tree.el`: rustdoc JSON parser, item table on `list-mode`, local and database builds.
 - `ol-crate.el`: the `crate:` Org link type, loaded on demand.
 - `evil-crate.el`: optional Evil key layer.
@@ -19,7 +19,7 @@ and every key binding.
 - `nix/`: fixture database (`test-crates-db.nix`), the three rustdoc builds (`crate-doc.nix`, `harness-doc.nix`, `tree-doc.nix`), screenshot.
 - `test/`: one suite per source unit, plus `crate-test-helper.el` for shared fixtures.
 - `test/fixtures/harness/`: dependency-free crate for the parser and the `cargo-modules` parity test.
-- `docs/adr/`: accepted decisions on the rustdoc pipeline, the section tree and local crates.
+- `docs/adr/`: accepted decisions on the rustdoc pipeline, list-mode details and local crates.
 - `CONTEXT.md`: domain glossary.
 
 ## Build and test
@@ -32,7 +32,8 @@ and every key binding.
 ## Architecture
 
 Data flow: one SQLite row or one `cargo metadata` package builds one
-`crate-data` hash table, and the section inserters render it as a
+`crate-data` hash table, a `crate-detail-row` answers its detail map
+through `list-row-details`, and `list-detail-render` prints the map as a
 `magit-section` tree. The tree parser turns the same rustdoc document
 into one `crate-tree-item` struct per item, and a `crate-tree-row` wraps
 each item for the item table.
@@ -45,8 +46,8 @@ it. `crate--canonical-name` gives the one lookup form: downcase, then
 hyphens to underscores.
 
 `crate-local--entry` maps a `cargo metadata` package onto the shape of a
-`crates` row, so every section inserter serves a local crate and a
-database crate alike. `crate-local-path` tells the two apart.
+`crates` row, so the detail map serves a local crate and a database crate
+alike. `crate-local-path` tells the two apart.
 
 ### Rustdoc JSON pipeline
 
@@ -86,20 +87,30 @@ build that a cache refresh made stale.
 
 ### Rendering
 
-`crate-mode` derives from `magit-section-mode`, and
-`crate-detail-sections-hook` holds the section list. `crate--render`
-records the line of point and restores it after the erase.
-`crate-tree-mode` derives from `list-mode`, one buffer for one table.
-A `crate-tree-row` includes `list-row` and answers `list-row-cells`,
-`list-row-children` and `list-row-cell-faces`; the base owns the walk,
-the sibling sort, the column fit and the expansion memory. The row key
-is the item path, so a fold and point survive a reprint. A name cell
-builds its fold marker and child count with `list-cell`, so a run keeps
-its face while the column or row face paints the name alone.
-`crate-tree--folded` stays the one view state that the mode owns, and
-every fold command writes it before it calls `list-mode-collapse-row`
-or `list-mode-expand-row`, so a rebuild reopens exactly the rows that
-the set leaves open. `crate-tree--source-root` names the directory that
+`crate-mode` derives from `list-detail-mode`. A `crate-detail-row`
+includes `list-row`, holds `name`, `data` and `local-path`, and its
+`list-row-details` method returns the ordered detail map. The top-level
+fields come from `crate-detail-fields`; Dependencies, Dependents, Modules
+and Structure are fixed container sections, and every module-tree entry
+is a nested map entry. `crate--render` installs the row and calls
+`list-detail-render`, which owns point keeping and folds. Detail values
+use the typed values: `url` for URL fields, `list-path` for paths,
+`list-link` for the Structure link, `crate-link` for crate names, and
+`list-cell` for face runs. `crate-browse-mode` derives from `list-mode`;
+a `crate-browse-row` includes `list-row` and answers `list-row-cells`,
+`list-row-visit`, `list-row-help-echo` and `list-row-mouse-face`. The
+base owns the walk, the sort, the column fit, the refresh and the point
+keeping. `crate-tree-mode` derives from `list-mode`, one buffer for one
+table. A `crate-tree-row` includes `list-row` and answers
+`list-row-cells`, `list-row-children` and `list-row-cell-faces`; the
+base owns the walk, the sibling sort, the column fit and the expansion
+memory. The row key is the item path, so a fold and point survive a
+reprint. A name cell builds its fold marker and child count with
+`list-cell`, so a run keeps its face while the column or row face paints
+the name alone. `crate-tree--folded` stays the one view state that the
+mode owns, and every fold command writes it before it calls
+`list-mode-collapse-row` or `list-mode-expand-row`, so a rebuild reopens
+exactly the rows that the set leaves open. `crate-tree--source-root` names the directory that
 the rustdoc spans are relative to: the workspace root of a local crate
 or the vendored crate root in the Nix store. `crate-tree--set-source-root`
 sets it from the root item's span and points `default-directory` there,
@@ -118,8 +129,9 @@ block, and each such file guards the names that it borrows.
 - Never silence a byte-compile warning. Fix the warning.
 - Run `nix flake check` before you report work as done.
 - `evil-crate.el` must not require `crate.el`. When Evil loads first, that require signals "Recursive `require'".
-- `crate-detail-sections-hook` is the one extension point for the section list. Do not add a second defcustom.
-- Let `list-mode` own the item table. A second tree walk, a `tabulated-list-format` or a width computation in `crate-tree.el` duplicates the base and drifts from it.
+- Detail sections follow the map shape: a container map is a section, a sequence joins, and a scalar is a field. Do not add a section hook or a second renderer.
+- Let `list-mode` own both tables. A second walk, `tabulated-list-format` or a width computation in `crate.el` or `crate-tree.el` duplicates the base and drifts from it.
+- Use the `list-mode` typed values in detail maps and rows: `url`, `list-path`, `list-link`, `crate-link` and `list-cell`. Do not bring back `crate-url`, `crate-path` or custom point records.
 - A fold writes `crate-tree--folded` and then calls `list-mode-collapse-row` or `list-mode-expand-row`. The base keeps its own expansion memory, so a bare `puthash` leaves it ahead and the next rebuild reopens the row.
 - Keep `magit-section-inhibit-markers` at t. A marker per section end makes a render quadratic in the module tree.
 - Call `crate--crate` unless the view spans every crate. One row costs one hash table, the full dump costs 358 423 of them.
@@ -128,7 +140,7 @@ block, and each such file guards the names that it borrows.
 - A failed start or build stores its reason. Never answer a bare nil where the reader needs the fix.
 - Do not hand-edit the `;; Version:` header, the `@testCratesDb@` and `@testHarnessJson@` placeholders, or the `cargo`/`rustc` defaults. The version comes from the header plus the part's commit-date suffix, the placeholders are substituted in a patched copy of `test/` that only the ERT phase reads, and the two programs arrive through `;; NIX-EMACS-PROGRAM:` annotations.
 - Keep `Package-Requires` in the `crate.el` header alone. `crate-tree.el`, `ol-crate.el` and `evil-crate.el` are secondary files; package-lint rejects a dependency line outside the main file.
-- Paint a face through a `crate-font-lock-keywords` rule, never through `propertize`. `font-lock-ensure` drops a face that no keyword matches.
+- Paint a detail face through `list-cell` or a typed value; `list-detail` keeps both `face` and `font-lock-face` on every line.
 - Guard a JSON `:null` inside the `when-let*` binding, not in the body. `string-replace` errors on `:null`.
 - Do not use `let-alist` on parsed JSON. It expands to `assq`, and `json-parse-buffer` answers hash tables.
 - Mark a pure function `(declare (pure t) (side-effect-free t))`. A function that reads a defcustom or a buffer-local takes `side-effect-free` alone. A function that writes a cache takes neither.
@@ -139,7 +151,7 @@ block, and each such file guards the names that it borrows.
 - Prefix: `crate-` for a command or an autoload, `crate--` for an internal, one prefix per file.
 - Docstring: keep one line when the name says it. Keep the facts that the code does not show, such as a measurement, a format, an invariant or an external quirk.
 - In `lexical-binding: t`, `let` evaluates every init form in the outer scope. Use `let*` when one binding depends on an earlier one.
-- Put a helper that only a mode body calls in a `cl-labels` closure. A section inserter stays at top level, because a user names it in a hook.
+- Put a helper that only a mode body calls in a `cl-labels` closure. A detail map builder stays at top level, because `crate-detail-row` and the tests call it.
 - Use a `defconst` for a non-configurable string that several places share.
 - Insert an empty line before a section that follows another section.
 - A Nix doc comment starts with `/**` before the documented node and carries a CommonMark body (RFC 145). A `#` comment explains the implementation.
@@ -151,7 +163,7 @@ block, and each such file guards the names that it borrows.
 - A behavior change ships a test in the suite of the unit.
 - Mock `sqlite-select` and `sqlite-execute` together, because `crate--match-names` sets a pragma first.
 - Do not `cl-letf` a `defsubst` such as `tabulated-list-get-id`. A byte-compiled caller carries its own copy.
-- Assert on the tree and the table data, not on the buffer text. Read a section through `crate-test--section` and a row through `tabulated-list-get-id`.
+- Assert on the tree and the table data, not on the buffer text. Read a section through `crate-test--section`, a browse row through `list-mode-visible-rows` or `crate-test--browse-keys`, and a detail value through `list-value-at-point`.
 - Regenerate `test/fixtures/harness.structure.txt` with `NO_COLOR=1 cargo-modules structure --lib` in the fixture directory after an edit to that crate.
 
 ## Dependencies
@@ -159,8 +171,8 @@ block, and each such file guards the names that it borrows.
 | dependency | required? | why |
 |---|---|---|
 | Emacs 31.1 | required | `incf`, plus `json-parse-buffer`, `with-memoization`, `string-replace`, `cl-labels` |
-| magit-section | required | folds, highlights, section motions |
-| list-mode | required | the item table: rows, tree walk, sibling sort, column fit |
+| magit-section | required | the detail tree, its folds and section motions |
+| list-mode | required | the detail map renderer, typed values, and the browse and tree tables |
 | bookmark | required | built-in, crate and tree bookmarks |
 | goto-addr | required | links the URLs of a detail buffer |
 | cargo | optional | `cargo metadata` for a local crate, `cargo doc` for its tree |
@@ -170,8 +182,8 @@ block, and each such file guards the names that it borrows.
 | evil | optional | the key layer in `evil-crate.el` |
 | embark | optional | export, candidate actions, file and URL target finders |
 | browse-url | optional | the crates.io URL handler |
-| tired | optional | shortens a printed path |
-| buffer-url | optional | shortens a printed URL |
+| tired | optional | shortens a `list-path` value in `list-mode-value` |
+| buffer-url | optional | shortens a `url` value in `list-mode-value` |
 
 `packageRequires` names `magit-section` and the `list-mode` flake
 input. An optional package reaches the load path of the dev shell and

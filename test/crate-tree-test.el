@@ -1403,8 +1403,12 @@ library."
   "`crate-tree-show' reads the crate of the row in a browse buffer."
   (with-temp-buffer
     (crate-browse-mode)
-    (setq tabulated-list-entries '(("serde" ["serde" "1.0.0" "desc"])))
-    (tabulated-list-print)
+    (list-mode-set-rows
+     (list (crate-browse--entry
+            "serde"
+            (crate-test--data-hash :name "serde"
+                                   :latest_version "1.0.0"
+                                   :description "desc"))))
     (goto-char (point-min))
     (let (called)
       (cl-letf (((symbol-function 'crate-tree)
@@ -1412,21 +1416,28 @@ library."
         (crate-tree-show))
       (should (equal called "serde")))))
 
-(ert-deftest crate-insert-structure-renders ()
-  "The Structure section holds the button that opens the table."
-  (with-temp-buffer
-    (insert "body\n")
-    (crate-insert-structure)
-    (let ((text (buffer-substring-no-properties
-                 (point-min) (point-max))))
-      ;; A blank line separates it from the section above, like every
-      ;; other inserter.
-      (should (string-match-p "\\`body\n\nStructure" text))
-      (should (string-match-p "open the crate tree" text)))))
-
-(ert-deftest crate-detail-hook-holds-structure ()
-  "The default section list ends with the Structure section."
-  (should (memq 'crate-insert-structure crate-detail-sections-hook)))
+(ert-deftest crate-detail-structure-link-opens-the-tree ()
+  "The Structure section holds a typed link that opens the crate tree."
+  (let ((crate--data-cache (make-hash-table :test 'equal))
+        (crate-doc-enable nil))
+    (cl-letf (((symbol-function 'crate--deps) #'ignore)
+              ((symbol-function 'crate--dependents) #'ignore))
+      (crate-test--with-crate "test-crate"
+                              (crate-test--data-hash :name "test-crate")
+        (with-temp-buffer
+          (crate-mode)
+          (crate--render)
+          (goto-char (point-min))
+          (should (search-forward "Structure" nil t))
+          (should (search-forward "open the crate tree" nil t))
+          (goto-char (match-beginning 0))
+          (let ((value (list-value-at-point)))
+            (should (list-link-p value))
+            (let (called)
+              (cl-letf (((symbol-function 'crate-tree-show)
+                         (lambda () (setq called t))))
+                (list-value-visit value))
+              (should called))))))))
 
 (ert-deftest crate-tree-mode-keymap ()
   "The tree keymap binds the row commands."

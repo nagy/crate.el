@@ -65,7 +65,7 @@ VISUAL selects a visual line state instead of the normal state."
 (ert-deftest crate-evil-detail-keys-remap ()
   "The detail bindings reach the crate commands through a remap."
   (should (eq (crate-evil-test--binding #'crate-mode "RET")
-              #'push-button))
+              #'list-detail-visit-value))
   (should (eq (crate-evil-test--binding #'crate-mode "TAB")
               #'magit-section-toggle))
   (should (eq (crate-evil-test--binding #'crate-mode "q")
@@ -87,6 +87,8 @@ VISUAL selects a visual line state instead of the normal state."
   "The browse bindings reach the table commands through a remap."
   (should (eq (crate-evil-test--binding #'crate-browse-mode "RET")
               #'crate-browse-visit))
+  (should (eq (crate-evil-test--binding #'crate-browse-mode "d")
+              #'crate-browse-visit))
   (should (eq (crate-evil-test--binding #'crate-browse-mode "o")
               #'crate-browse-open-other-window))
   (should (eq (crate-evil-test--binding #'crate-browse-mode "c")
@@ -94,7 +96,7 @@ VISUAL selects a visual line state instead of the normal state."
   (should (eq (crate-evil-test--binding #'crate-browse-mode "y")
               #'crate-copy-dependency))
   (should (eq (crate-evil-test--binding #'crate-browse-mode "S")
-              #'tabulated-list-sort))
+              #'list-mode-sort))
   (should (eq (crate-evil-test--binding #'crate-browse-mode "gc")
               #'crate-browse-export-cargo))
   (should (eq (crate-evil-test--binding #'crate-browse-mode "gm")
@@ -108,22 +110,44 @@ VISUAL selects a visual line state instead of the normal state."
   (should (eq (crate-evil-test--binding #'crate-browse-mode "y" 'visual)
               #'crate-evil-browse-copy-dependencies)))
 
+(defun crate-evil-test--browse-row (name version description)
+  "Return a browse row for NAME, VERSION and DESCRIPTION."
+  (let ((data (make-hash-table :test 'equal)))
+    (puthash "name" name data)
+    (puthash "latest_version" version data)
+    (puthash "description" description data)
+    (crate-browse--entry name data)))
+
 (ert-deftest crate-evil-browse-copy-dependencies ()
   "A visual range copies one dependency line per row."
-  (with-temp-buffer
-    (crate-browse-mode)
-    (setq-local tabulated-list-entries
-                (list (list "serde" (vector "serde" "1.0.219" "framework"))
-                      (list "tokio" (vector "tokio" "1.40.0" "runtime"))))
-    (tabulated-list-print)
-    (let ((kill-ring nil))
-      (crate-evil-browse-copy-dependencies (point-min) (point-max))
-      (should (equal (car kill-ring) "serde = \"1.0.219\"\ntokio = \"1.40.0\""))))
+  (let ((long "1.0.0-alpha.12345678901234567890"))
+    (with-temp-buffer
+      (crate-browse-mode)
+      (list-mode-set-rows
+       (list (crate-evil-test--browse-row "serde" "1.0.219" "framework")
+             (crate-evil-test--browse-row "tokio" long "runtime")))
+      (let ((kill-ring nil))
+        (crate-evil-browse-copy-dependencies (point-min) (point-max))
+        (should (equal (car kill-ring)
+                       (format "serde = \"1.0.219\"\ntokio = \"%s\""
+                               long))))))
   ;; A selection without a row signals instead of copying nothing.
   (with-temp-buffer
     (crate-browse-mode)
     (should-error (crate-evil-browse-copy-dependencies (point-min) (point-max))
                   :type 'user-error)))
+
+(ert-deftest crate-evil-disables-generic-list-keys ()
+  "The generic list-mode evil layer stays off in crate tables."
+  (require 'list-mode-evil)
+  (with-temp-buffer
+    (crate-browse-mode)
+    (let ((crate-evil-auto-enable nil)
+          (list-mode-evil-auto-enable t))
+      (list-mode-evil-mode 1)
+      (should list-mode-evil-mode)
+      (run-hooks 'evil-after-load-hook)
+      (should-not list-mode-evil-mode))))
 
 (ert-deftest crate-evil-fold-keys-reach-sections ()
   "The evil fold commands close and open a crate section."
@@ -145,10 +169,10 @@ VISUAL selects a visual line state instead of the normal state."
                       table))
         (crate--render)
         (goto-char (point-min))
-        (search-forward "serde")
+        (search-forward "Dependencies")
         (goto-char (match-beginning 0))
         (let ((section (magit-current-section)))
-          (should (eq (oref section type) 'crate-dependencies))
+          (should (equal (oref section value) '("Dependencies")))
           (evil-close-fold)
           (should (oref section hidden))
           (evil-open-fold)
