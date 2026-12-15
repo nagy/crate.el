@@ -52,6 +52,11 @@
 ;;     that crates.io URLs opened with `browse-url' are redirected
 ;;     to `find-crate'.
 ;;
+;;   - `find-crate' and `crate-browse-crates' share one
+;;     `list-collection' from `list-mode-collection'; its search queries
+;;     SQLite per input, and the same declaration serves the CAPF and
+;;     the tree prompt.
+;;
 ;;   - Org link support for `crate:' links via `ol-crate'.
 ;;
 ;; Usage:
@@ -65,6 +70,7 @@
 (require 'button)
 (require 'cl-lib)
 (require 'goto-addr)
+(require 'list-mode-collection)
 (require 'list-mode-detail)
 (require 'url-parse)
 (require 'seq)
@@ -1269,18 +1275,6 @@ instead: 0.03 ms."
               (string-limit (string-replace "\n" " " desc)
                             crate-annotation-width)))))
 
-(defun crate--collection (string predicate action)
-  "Return the completion collection for crates.
-See `completing-read' for the meaning of STRING, PREDICATE and
-ACTION."
-  (pcase action
-    ('metadata
-     '(metadata
-       (category . crate)
-       (annotation-function . crate--annotate)))
-    (_
-     (complete-with-action action (crate--match-names string) string predicate))))
-
 (defun crate-refresh-cache ()
   "Discard cached crate data."
   (interactive)
@@ -1316,14 +1310,10 @@ crate name."
    (t
     (call-interactively #'crate-tree))))
 
-;;;###autoload
-(defun find-crate (&optional name)
+(defun crate--display-named (name)
   "Display details for the Rust crate NAME in `crate-mode'.
-Interactively, prompt for a crate name with completion.  A
-crates.io URL loses its prefix and any trailing version path."
-  (interactive)
-  (let ((cand (or name
-                  (completing-read "crate> " #'crate--collection))))
+A crates.io URL loses its prefix and any trailing version path."
+  (let ((cand name))
     ;; Strip crates.io URL prefix and any trailing version path.
     (when (string-prefix-p crate--crates-io-url cand)
       (setq cand (string-remove-prefix crate--crates-io-url cand))
@@ -1355,6 +1345,35 @@ crates.io URL loses its prefix and any trailing version path."
         (setq-local crate-local-path nil)
         (crate--render)
         (run-hooks 'crate-visit-hook)))))
+
+(defvar crate-history nil
+  "History of the crate name prompts.")
+
+(defun crate--collection ()
+  "Return the `list-collection' of Rust crates."
+  (list-collection-create
+   :name 'crate
+   :category 'crate
+   :history 'crate-history
+   :search (lambda (input _context)
+             (crate--match-names input))
+   :label (lambda (row _context) row)
+   :annotation (lambda (row _context) (crate--annotate row))
+   :resolve (lambda (input _context) input)
+   :visit (lambda (row _context) (crate--display-named row))
+   :open (lambda (context)
+           (funcall 'crate-browse--open-list context))))
+
+;;;###autoload
+(defun find-crate (&optional name)
+  "Display details for the Rust crate NAME in `crate-mode'.
+Interactively, prompt for a crate name with completion.  A
+crates.io URL loses its prefix and any trailing version path."
+  (interactive)
+  (if name
+      (crate--display-named name)
+    (list-collection-display (crate--collection) "crate> ")))
+
 
 (defun crate-local--read-directory ()
   "Read the directory of a local crate with completion.
@@ -1999,6 +2018,24 @@ The filtered name-list is re-derived from the live cache."
     (crate-browse-crates name-list name-prefix)
     (crate-browse--restore-state bookmark)))
 
+(defun crate-browse--open-list (context)
+  "Display the crate table for CONTEXT.
+CONTEXT is a plist with :name-list and :name-prefix."
+  (let ((name-list (plist-get context :name-list))
+        (name-prefix (plist-get context :name-prefix)))
+    (let* ((buf-name (if name-prefix
+                         (format "*Crates: %s*" name-prefix)
+                       "*Crates*"))
+           (buf (get-buffer-create buf-name)))
+      (with-current-buffer buf
+        (crate-browse-mode)
+        (setq-local crate-browse--name-list name-list)
+        (setq-local crate-browse--name-prefix name-prefix))
+      (switch-to-buffer buf)
+      (with-current-buffer buf
+        (crate-browse--reload))
+      buf)))
+
 ;;;###autoload
 (defun crate-browse-crates (&optional name-list name-prefix)
   "Display Rust crates in a browseable table.
@@ -2006,18 +2043,9 @@ NAME-LIST restricts the table to the listed crates.  NAME-PREFIX
 names the buffer \"*Crates: serde*\", so several searches coexist
 in separate buffers."
   (interactive)
-  (let* ((buf-name (if name-prefix
-                       (format "*Crates: %s*" name-prefix)
-                     "*Crates*"))
-         (buf (get-buffer-create buf-name)))
-    (with-current-buffer buf
-      (crate-browse-mode)
-      (setq-local crate-browse--name-list name-list)
-      (setq-local crate-browse--name-prefix name-prefix))
-    (switch-to-buffer buf)
-    (with-current-buffer buf
-      (crate-browse--reload))
-    buf))
+  (list-collection-display-list
+   (crate--collection)
+   (list :name-list name-list :name-prefix name-prefix)))
 
 
 ;;; Dependency Copy
@@ -2080,7 +2108,8 @@ the crate name is already written."
         (skip-chars-backward "a-zA-Z0-9_.-")
         (setq start (point)))
       (when (< start end)
-        (list start end #'crate--collection)))))
+        (list start end
+              (list-collection-completion-table (crate--collection)))))))
 
 ;;;###autoload
 (defun crate-install-cargo-toml-capf ()

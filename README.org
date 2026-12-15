@@ -11,6 +11,8 @@ Optional on-demand rustdoc builds via Nix for module tree display.
 * Features
 
 - =M-x find-crate= with completion, Marginalia annotations, and Embark actions
+- The crate prompt and =M-x crate-browse-crates= share one
+  =list-collection= declaration from =list-mode-collection=
 - =M-x crate-visit-directory= shows a local crate from its
   =Cargo.toml=, with no database and no crates.io row
 - The homepage, repository and documentation fields are typed URLs, so
@@ -42,6 +44,9 @@ Optional on-demand rustdoc builds via Nix for module tree display.
 
 Set =crate-data-path= to the location of your =crates-io.db= SQLite
 database, then use =M-x find-crate= to look up a Rust crate.
+The crate prompt and the browse table share one =list-collection=
+declaration, so the SQL completion rows, labels, annotations, raw input
+resolution, display visits and table opening cannot drift.
 
 To enable the browse URL handler:
 

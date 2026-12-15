@@ -11,7 +11,7 @@ user-facing behaviour and every key binding.
 
 ## Layout
 
-- `crate.el`: database access, crate records, detail map and buffer, browse table, typed values, Embark targets.
+- `crate.el`: database access, crate records, detail map and buffer, collection declaration, browse table, typed values, Embark targets.
 - `crate-tree.el`: rustdoc JSON parser, item table on `list-mode`, local and database builds.
 - `ol-crate.el`: the `crate:` Org link type, loaded on demand.
 - `evil-crate.el`: optional Evil key layer.
@@ -118,6 +118,20 @@ so ffap and `find-file-at-point` resolve the printed cell; Embark reads
 the `crate-file` property. A database root is read-only, so a spawned
 tool must write no GC root there.
 
+### Collections
+
+`crate--collection` returns the `list-collection` from
+`list-mode-collection` that `find-crate` and `crate-browse-crates` share.
+Its `search` function queries `crate--match-names` for the current input,
+so completion still uses SQLite and honors `crate-completion-limit`; it
+does not enumerate the full database.  The collection resolves a typed
+name or URL to itself, annotates through `crate--annotate`, visits
+through `crate--display-named`, and opens the table through
+`crate-browse--open-list` with `name-list` and `name-prefix` context.
+The CAPF returns `list-collection-completion-table` over the same
+collection, and `crate-tree` reads its prompt through
+`list-collection-read-row`.
+
 ### Optional layers
 
 `crate.el` never requires `ol-crate.el`, `evil-crate.el` or any other
@@ -131,6 +145,10 @@ block, and each such file guards the names that it borrows.
 - `evil-crate.el` must not require `crate.el`. When Evil loads first, that require signals "Recursive `require'".
 - Detail sections follow the map shape: a container map is a section, a sequence joins, and a scalar is a field. Do not add a section hook or a second renderer.
 - Let `list-mode` own both tables. A second walk, `tabulated-list-format` or a width computation in `crate.el` or `crate-tree.el` duplicates the base and drifts from it.
+- The crate prompt, CAPF and browse table share one `list-collection` from
+  `list-mode-collection`; it owns the SQL search rows, labels, annotations,
+  raw input resolution, display visit and table opener.  Do not hand-write
+  a completion table or table opener beside it.
 - Use the `list-mode` typed values in detail maps and rows: `url`, `list-path`, `list-link`, `crate-link` and `list-cell`. Do not bring back `crate-url`, `crate-path` or custom point records.
 - A fold writes `crate-tree--folded` and then calls `list-mode-collapse-row` or `list-mode-expand-row`. The base keeps its own expansion memory, so a bare `puthash` leaves it ahead and the next rebuild reopens the row.
 - Keep `magit-section-inhibit-markers` at t. A marker per section end makes a render quadratic in the module tree.

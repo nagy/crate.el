@@ -786,7 +786,8 @@ store, \\[crate-tree-browse-url] opens its docs.rs page, and
 ;;;###autoload
 (defun crate-tree (name)
   "Show the item structure of the database crate NAME."
-  (interactive (list (completing-read "Crate tree> " #'crate--collection)))
+  (interactive
+   (list (list-collection-read-row (crate--collection) "Crate tree> ")))
   (let ((record (crate--crate name)))
     (unless record
       (user-error "No crate `%s'" name))

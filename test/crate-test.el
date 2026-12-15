@@ -2065,8 +2065,10 @@ count face, the way a Magit heading splits the two."
                              '("async-trait" "tokio"))))))
     (cl-flet ((names (style string)
                 (let* ((completion-styles (list style))
+                       (table (list-collection-completion-table
+                               (crate--collection)))
                        (res (completion-all-completions
-                             string #'crate--collection nil (length string)))
+                             string table nil (length string)))
                        acc)
                   (while (consp res)
                     (push (substring-no-properties (car res)) acc)
