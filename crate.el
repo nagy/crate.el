@@ -1608,7 +1608,6 @@ The table derives from `list-mode', so the columns fit the window,
 a header click sorts, and `{` and `}` resize a column."
   :interactive nil
   (setq-local list-mode-columns (crate-browse--columns))
-  (setq-local tabulated-list-padding 2)
   (setq-local list-mode-default-sort-key '("Crate" . nil))
   (setq-local list-mode-refresh-function #'crate-browse--reload)
   (list-mode-init)
