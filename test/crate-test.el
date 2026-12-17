@@ -114,6 +114,37 @@
       (crate-mode)
       (should-not goto-address-mode))))
 
+(ert-deftest crate-set-default-directory-uses-checkout-or-temp ()
+  "`crate--set-default-directory' uses an existing checkout, else temp."
+  (let* ((checkout (make-temp-file "crate-checkout-" t))
+         (temporary-file-directory "/tmp/crate-test-temp/")
+         (record (crate-test--data-hash
+                  :name "test-crate"
+                  :repository "https://example.org/repo")))
+    (unwind-protect
+        (with-temp-buffer
+          (let ((crate-repository-directory (lambda (_repo) checkout)))
+            (crate--set-default-directory record)
+            (should (equal default-directory
+                           (file-name-as-directory checkout))))
+          (let ((crate-repository-directory
+                 (lambda (_repo) "/nonexistent/crate-checkout")))
+            (crate--set-default-directory record)
+            (should (equal default-directory
+                           (file-name-as-directory
+                            temporary-file-directory))))
+          (let ((crate-repository-directory nil))
+            (crate--set-default-directory record)
+            (should (equal default-directory
+                           (file-name-as-directory
+                            temporary-file-directory))))
+          (let ((local-record
+                 (crate-test--data-hash :name "local" :path checkout)))
+            (crate--set-default-directory local-record)
+            (should (equal default-directory
+                           (file-name-as-directory checkout)))))
+      (delete-directory checkout t))))
+
 (ert-deftest crate-mode-deps-url-at-point ()
   "Dependency crate names are `thing-at-point' `url' detectable."
   (let ((crate--data-cache (make-hash-table :test 'equal)))

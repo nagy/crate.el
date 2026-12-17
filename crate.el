@@ -1076,14 +1076,17 @@ A string with a URI scheme becomes a `url' record."
 (defun crate--set-default-directory (record)
   "Select the checkout of crate RECORD.
 A local crate sets its own directory; a database crate sets its
-local checkout when one exists."
+local checkout when one exists, or the variable
+`temporary-file-directory' otherwise."
   (if-let* ((local-path (crate-record-path record)))
       (setq-local default-directory (file-name-as-directory local-path))
-    (when-let* ((repo (crate-record-repository record))
-                ((stringp repo))
-                (dir (crate--repository-directory repo)))
-      (when (file-exists-p dir)
-        (setq-local default-directory dir)))))
+    (setq-local default-directory
+                (if-let* ((repo (crate-record-repository record))
+                          ((stringp repo))
+                          (dir (crate--repository-directory repo))
+                          ((file-exists-p dir)))
+                    (file-name-as-directory dir)
+                  (file-name-as-directory temporary-file-directory)))))
 
 (defun crate--dependencies-of (record)
   "Return the dependency objects of crate RECORD."
