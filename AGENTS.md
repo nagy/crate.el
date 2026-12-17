@@ -32,11 +32,22 @@ user-facing behaviour and every key binding.
 ## Architecture
 
 Data flow: one SQLite row or one `cargo metadata` package builds one
-`crate-data` hash table, a `crate-detail-row` answers its detail map
+`crate-record` struct through `crate-record-from-row` or
+`crate-record-from-cargo`, a `crate-detail-row` answers its detail map
 through `list-row-details`, and `list-detail-render` prints the map as a
 `magit-section` tree. The tree parser turns the same rustdoc document
 into one `crate-tree-item` struct per item, and a `crate-tree-row` wraps
 each item for the item table.
+
+### Data model
+
+`crate-record` is the crate metadata object in `crate-data`; its slots
+hold the crates-table columns, the local `path`, and the local
+`dependencies`.  `crate-dependency` is one dependency row, with `source`
+holding the `(KIND . TARGET)` spec of a local path or git dependency.
+Caches hold these objects; detail, browse, annotation, copy and tree code
+read their slots.  Keep `crate-detail-fields` customizable through
+`crate-record-field` instead of hard-coding only the default fields.
 
 ### Data sources
 
@@ -45,9 +56,10 @@ it. `crate--list` reads every row, so only a view over every crate calls
 it. `crate--canonical-name` gives the one lookup form: downcase, then
 hyphens to underscores.
 
-`crate-local--entry` maps a `cargo metadata` package onto the shape of a
-`crates` row, so the detail map serves a local crate and a database crate
-alike. `crate-local-path` tells the two apart.
+`crate-record-from-cargo` maps a `cargo metadata` package onto a
+`crate-record`, so the detail map serves a local crate and a database
+crate alike.  A non-nil `path` slot tells the two apart; the buffer
+local `crate-local-path` mirrors it for the commands and bookmarks.
 
 ### Rustdoc JSON pipeline
 
@@ -88,8 +100,8 @@ build that a cache refresh made stale.
 ### Rendering
 
 `crate-mode` derives from `list-detail-mode`. A `crate-detail-row`
-includes `list-row`, holds `name`, `data` and `local-path`, and its
-`list-row-details` method returns the ordered detail map. The top-level
+includes `list-row`, holds one `crate-record`, and its `list-row-details`
+method returns the ordered detail map. The top-level
 fields come from `crate-detail-fields`; Dependencies, Dependents, Modules
 and Structure are fixed container sections, and every module-tree entry
 is a nested map entry. `crate--render` installs the row and calls
@@ -152,7 +164,7 @@ block, and each such file guards the names that it borrows.
 - Use the `list-mode` typed values in detail maps and rows: `url`, `list-path`, `list-link`, `crate-link` and `list-cell`. Do not bring back `crate-url`, `crate-path` or custom point records.
 - A fold writes `crate-tree--folded` and then calls `list-mode-collapse-row` or `list-mode-expand-row`. The base keeps its own expansion memory, so a bare `puthash` leaves it ahead and the next rebuild reopens the row.
 - Keep `magit-section-inhibit-markers` at t. A marker per section end makes a render quadratic in the module tree.
-- Call `crate--crate` unless the view spans every crate. One row costs one hash table, the full dump costs 358 423 of them.
+- Call `crate--crate` unless the view spans every crate. One row costs one `crate-record`, and the full dump holds 358 423 records in a hash table.
 - Keep `crate--canonical-name` as the single lookup form, and ask for both spellings when a name mixes separators.
 - Cache a nil outcome with a `:failed` sentinel. `with-memoization` evaluates its place with `or`, so a nil body recomputes.
 - A failed start or build stores its reason. Never answer a bare nil where the reader needs the fix.

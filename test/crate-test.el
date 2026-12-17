@@ -35,7 +35,7 @@
 
 (defun crate-test--browse-row (name &rest props)
   "Return a browse row for crate NAME with PROPS."
-  (crate-browse--entry name (apply #'crate-test--data-hash :name name props)))
+  (crate-browse--entry (apply #'crate-test--data-hash :name name props)))
 
 (defun crate-test--browse-print (&rest rows)
   "Install and print browse ROWS in the current table buffer."
@@ -57,7 +57,7 @@
                           (crate-test--data-hash :description :null)
                           (should (equal (crate--description) "")))
   (crate-test--with-crate "nonexistent"
-                          (make-hash-table :test 'equal)
+                          (crate-record-create)
                           (should (equal (crate--description) ""))))
 
 (ert-deftest crate-mode-fields ()
@@ -118,7 +118,8 @@
   "Dependency crate names are `thing-at-point' `url' detectable."
   (let ((crate--data-cache (make-hash-table :test 'equal)))
     (cl-letf (((symbol-function 'crate--deps)
-               (lambda (_name) '(("serde" "^1.0" "normal" 0)))))
+               (lambda (_name)
+                 (crate-test--deps '("serde" "^1.0" "normal" 0)))))
       (with-temp-buffer
         (crate-mode)
         (setq-local crate-name "test-crate")
@@ -143,7 +144,7 @@
           (let ((result (crate--list)))
             (should (hash-table-p result))
             (should (gethash "serde" result))
-            (should (equal (gethash "description" (gethash "serde" result))
+            (should (equal (crate-record-description (gethash "serde" result))
                            "serialization")))
           ;; The file is gone, so a second answer comes from the cache.
           (delete-file tmpfile)
@@ -181,12 +182,12 @@
                   '("rand_core" :name "rand_core" :description "core random"))))
     (unwind-protect
         (let ((crate-data-path tmpfile))
-          (should (equal (gethash "description" (crate--crate "async-trait"))
+          (should (equal (crate-record-description (crate--crate "async-trait"))
                          "derive macros"))
-          (should (equal (gethash "description" (crate--crate "rand-core"))
+          (should (equal (crate-record-description (crate--crate "rand-core"))
                          "core random"))
           ;; Downcased input reaches the same record.
-          (should (equal (gethash "name" (crate--crate "ASYNC-trait"))
+          (should (equal (crate-record-name (crate--crate "ASYNC-trait"))
                          "async-trait")))
       (delete-file tmpfile))))
 
@@ -198,7 +199,7 @@
     (let ((crate-data-path tmpfile))
       (should (crate--crate "serde"))
       (delete-file tmpfile)
-      (should (equal (gethash "description" (crate--crate "serde"))
+      (should (equal (crate-record-description (crate--crate "serde"))
                      "serialization")))))
 
 (ert-deftest crate--crate-missing-name-is-cached ()
@@ -267,9 +268,11 @@ Covers `crate--list' across nil -> db1 -> db2 switches."
                  (list (list (format "dep-of-%s" current) "^1" "normal" 0))))
               ((symbol-function 'sqlite-close) #'ignore))
       (let ((crate-data-path "/db1.db"))
-        (should (equal (caar (crate--deps "serde")) "dep-of-/db1.db")))
+        (should (equal (crate-dependency-name (car (crate--deps "serde")))
+                       "dep-of-/db1.db")))
       (let ((crate-data-path "/db2.db"))
-        (should (equal (caar (crate--deps "serde")) "dep-of-/db2.db"))))))
+        (should (equal (crate-dependency-name (car (crate--deps "serde")))
+                       "dep-of-/db2.db"))))))
 
 (ert-deftest crate--dependents-reverse-query ()
   "`crate--dependents' queries dependencies by dep_name."
@@ -506,7 +509,7 @@ Covers `crate--list' across nil -> db1 -> db2 switches."
                       (push (list (buffer-name)
                                   crate-name
                                   (and crate-data
-                                       (gethash "name" crate-data)))
+                                       (crate-record-name crate-data)))
                             calls)))
           (cl-letf (((symbol-function 'switch-to-buffer)
                      (lambda (bufname &optional _norecord)
@@ -609,7 +612,7 @@ Covers `crate--list' across nil -> db1 -> db2 switches."
                     :homepage "https://example.com"
                     :latest_version "1.2.3"
                     :downloads 1500000))
-             (map (crate--detail-map "test-crate" data nil)))
+             (map (crate--detail-map data)))
         (should (equal (mapcar #'car map)
                        '("Name" "Description" "Homepage" "Repository"
                          "Documentation" "Version" "License" "Downloads"
@@ -664,9 +667,10 @@ Covers `crate--list' across nil -> db1 -> db2 switches."
 
 (ert-deftest crate-browse-entry ()
   "`crate-browse--entry' returns a list-mode row for the crate."
-  (let ((data (crate-test--data-hash :description "A test crate"
+  (let ((data (crate-test--data-hash :name "test-crate"
+                                     :description "A test crate"
                                      :latest_version "1.0.188")))
-    (let* ((row (crate-browse--entry "test-crate" data))
+    (let* ((row (crate-browse--entry data))
            (cols (crate-browse-row-cells row)))
       (should (equal (list-row-key row) "test-crate"))
       (should (equal (aref cols 0) "test-crate"))
@@ -1504,8 +1508,8 @@ end at the end of the buffer without a line to keep."
 Each dependency row is a leaf section under Dependencies, so a row
 that new data pushes down keeps point on that row."
   (let ((crate--data-cache (make-hash-table :test 'equal))
-        (deps '(("aaa" "^1" "normal" 0)
-                ("serde" "^1" "normal" 0))))
+        (deps (crate-test--deps '("aaa" "^1" "normal" 0)
+                                '("serde" "^1" "normal" 0))))
     (cl-letf (((symbol-function 'crate--deps) (lambda (_name) deps))
               ((symbol-function 'crate--dependents) #'ignore))
       (with-temp-buffer
@@ -1517,9 +1521,9 @@ that new data pushes down keeps point on that row."
         (search-forward "serde")
         (goto-char (match-beginning 0))
         (let ((_column (current-column)))
-          (setq deps '(("aaa" "^1" "normal" 0)
-                       ("bbb" "^1" "normal" 0)
-                       ("serde" "^1" "normal" 0)))
+          (setq deps (crate-test--deps '("aaa" "^1" "normal" 0)
+                                      '("bbb" "^1" "normal" 0)
+                                      '("serde" "^1" "normal" 0)))
           (crate--render)
           (let ((value (oref (magit-current-section) value)))
             (should (equal (car value) "Dependencies"))
@@ -1562,7 +1566,8 @@ that new data pushes down keeps point on that row."
         (crate-doc-enable nil)
         (seen nil))
     (cl-letf (((symbol-function 'crate--deps)
-               (lambda (_name) '(("serde" "^1" "normal" 0))))
+               (lambda (_name)
+                 (crate-test--deps '("serde" "^1" "normal" 0))))
               ((symbol-function 'crate--dependents) #'ignore)
               ((symbol-function 'find-crate)
                (lambda (name) (push name seen))))
@@ -1619,7 +1624,8 @@ that new data pushes down keeps point on that row."
   "A detail buffer prints its fields and sections in map order."
   (let ((crate--data-cache (make-hash-table :test 'equal)))
     (cl-letf (((symbol-function 'crate--deps)
-               (lambda (_name) '(("serde" "^1" "normal" 0))))
+               (lambda (_name)
+                 (crate-test--deps '("serde" "^1" "normal" 0))))
               ((symbol-function 'crate--dependents)
                (lambda (_name) '("tokio")))
               ((symbol-function 'crate-doc--json) (lambda (_name) :json))
@@ -1677,7 +1683,8 @@ after its children recorded their positions."
   (let ((crate--data-cache (make-hash-table :test 'equal))
         (crate-doc-enable nil))
     (cl-letf (((symbol-function 'crate--deps)
-               (lambda (_name) '(("serde" "^1" "normal" 0))))
+               (lambda (_name)
+                 (crate-test--deps '("serde" "^1" "normal" 0))))
               ((symbol-function 'crate--dependents) #'ignore))
       (crate-test--with-crate "test-crate"
                               (crate-test--data-hash :name "test-crate")
@@ -1700,8 +1707,9 @@ count face, the way a Magit heading splits the two."
           (crate-doc-enable nil)
           (magit-section-show-child-count show))
       (cl-letf (((symbol-function 'crate--deps)
-                 (lambda (_name) '(("serde" "^1" "normal" 0)
-                                   ("tokio" "^1" "normal" 0))))
+                 (lambda (_name)
+                   (crate-test--deps '("serde" "^1" "normal" 0)
+                                     '("tokio" "^1" "normal" 0))))
                 ((symbol-function 'crate--dependents) #'ignore))
         (crate-test--with-crate "test-crate"
                                 (crate-test--data-hash :name "test-crate")
@@ -1725,8 +1733,9 @@ count face, the way a Magit heading splits the two."
   (let ((crate--data-cache (make-hash-table :test 'equal))
         (crate-doc-enable nil))
     (cl-letf (((symbol-function 'crate--deps)
-               (lambda (_name) '(("serde" "^1" "normal" 0)
-                                 ("tokio" "^1" "normal" 0))))
+               (lambda (_name)
+                 (crate-test--deps '("serde" "^1" "normal" 0)
+                                   '("tokio" "^1" "normal" 0))))
               ((symbol-function 'crate--dependents) #'ignore))
       (crate-test--with-crate "test-crate"
                               (crate-test--data-hash :name "test-crate")
@@ -1752,7 +1761,8 @@ count face, the way a Magit heading splits the two."
   (let ((crate--data-cache (make-hash-table :test 'equal))
         (crate-doc-enable nil))
     (cl-letf (((symbol-function 'crate--deps)
-               (lambda (_name) '(("serde" "^1" "normal" 0))))
+               (lambda (_name)
+                 (crate-test--deps '("serde" "^1" "normal" 0))))
               ((symbol-function 'crate--dependents) #'ignore))
       (crate-test--with-crate "test-crate"
                               (crate-test--data-hash :name "test-crate")
@@ -1785,7 +1795,8 @@ count face, the way a Magit heading splits the two."
   (let ((crate--data-cache (make-hash-table :test 'equal))
         (crate-doc-enable nil))
     (cl-letf (((symbol-function 'crate--deps)
-               (lambda (_name) '(("serde" "^1" "normal" 0))))
+               (lambda (_name)
+                 (crate-test--deps '("serde" "^1" "normal" 0))))
               ((symbol-function 'crate--dependents) #'ignore))
       (crate-test--with-crate "test-crate"
                               (crate-test--data-hash :name "test-crate")
@@ -1802,7 +1813,8 @@ count face, the way a Magit heading splits the two."
   "Dependency names and the docs.rs fallback carry typed values."
   (let ((crate--data-cache (make-hash-table :test 'equal)))
     (cl-letf (((symbol-function 'crate--deps)
-               (lambda (_name) '(("serde" "^1.0" "normal" 0)))))
+               (lambda (_name)
+                 (crate-test--deps '("serde" "^1.0" "normal" 0)))))
       (crate-test--with-crate "test-crate"
                               (crate-test--data-hash :name "test-crate")
         (with-temp-buffer
@@ -1895,8 +1907,9 @@ count face, the way a Magit heading splits the two."
   "Dependency rows render with name, req, kind, and optional marker."
   (let ((crate--data-cache (make-hash-table :test 'equal)))
     (cl-letf (((symbol-function 'crate--deps)
-               (lambda (_name) '(("serde" "^1.0" "normal" 0)
-                                 ("tokio" "^1" "dev" 1)))))
+               (lambda (_name)
+                 (crate-test--deps '("serde" "^1.0" "normal" 0)
+                                   '("tokio" "^1" "dev" 1)))))
       (crate-test--with-crate "test-crate"
                               (crate-test--data-hash :name "test-crate")
         (with-temp-buffer
@@ -1913,9 +1926,10 @@ count face, the way a Magit heading splits the two."
   "Repeated dependency names get the suffixes 2, 3 and 4."
   (let ((crate--data-cache (make-hash-table :test 'equal)))
     (cl-letf (((symbol-function 'crate--deps)
-               (lambda (_name) '(("serde" "^1" "normal" 0)
-                                 ("serde" "^1" "dev" 0)
-                                 ("serde" "^1" "build" 0)))))
+               (lambda (_name)
+                 (crate-test--deps '("serde" "^1" "normal" 0)
+                                   '("serde" "^1" "dev" 0)
+                                   '("serde" "^1" "build" 0)))))
       (crate-test--with-crate "test-crate"
                               (crate-test--data-hash :name "test-crate")
         (with-temp-buffer
@@ -2486,11 +2500,12 @@ callers must filter them by checking for :null."
               (crate-test--cargo-dependency "serde" :req "^1.0"
                                             :source "registry+https://index")
               "/crates/mycrate")))
-    (should (equal (car row) "serde"))
-    (should (equal (nth 1 row) "^1.0"))
-    (should (equal (nth 2 row) "normal"))
-    (should (= (nth 3 row) 0))
-    (should-not (nth 4 row))
+    (should (crate-dependency-p row))
+    (should (equal (crate-dependency-name row) "serde"))
+    (should (equal (crate-dependency-req row) "^1.0"))
+    (should (equal (crate-dependency-kind row) "normal"))
+    (should (= (crate-dependency-optional row) 0))
+    (should-not (crate-dependency-source row))
     ;; A database row keeps the bare requirement, a local one reads
     ;; like the Cargo.toml line that names it.
     (should (equal (crate--dependency-target row nil) "^1.0"))
@@ -2503,9 +2518,9 @@ callers must filter them by checking for :null."
                                             :optional t
                                             :path "/crates/my-util")
               "/crates/mycrate")))
-    (should (equal (nth 2 row) "dev"))
-    (should (= (nth 3 row) 1))
-    (should (equal (nth 4 row) '("path" . "../my-util")))
+    (should (equal (crate-dependency-kind row) "dev"))
+    (should (eq (crate-dependency-optional row) t))
+    (should (equal (crate-dependency-source row) '("path" . "../my-util")))
     (should (equal (crate--dependency-target row t)
                    "{ path = \"../my-util\" }"))
     (should (equal (crate--dependency-note row) "  dev  (optional)"))))
@@ -2516,7 +2531,7 @@ callers must filter them by checking for :null."
                (crate-test--cargo-dependency
                 "some-git" :source "git+https://github.com/x/y#abc1234")
                "/crates/mycrate"))
-         (spec (nth 4 row)))
+         (spec (crate-dependency-source row)))
     (should (equal (car spec) "git"))
     (should (equal (cdr spec) "https://github.com/x/y"))
     (should (equal (crate--dependency-target row t)
@@ -2613,14 +2628,15 @@ pick one member in its place."
                                        "serde" :req "^1.0")))))
       (cl-letf (((symbol-function 'crate-local--metadata) (lambda (_dir) json)))
         (let ((record (crate-local--record dir)))
-          (should (equal (gethash "name" record) "my-crate"))
-          (should (equal (gethash "latest_version" record) "0.3.0"))
-          (should (equal (gethash "license" record) "MIT OR Apache-2.0"))
-          (should (equal (gethash "description" record) "A demo crate."))
-          (should (equal (gethash "path" record) (directory-file-name dir)))
-          ;; A JSON null adds no key at all.
-          (should-not (gethash "homepage" record))
-          (should (= (length (gethash "dependencies" record)) 1)))))))
+          (should (crate-record-p record))
+          (should (equal (crate-record-name record) "my-crate"))
+          (should (equal (crate-record-latest-version record) "0.3.0"))
+          (should (equal (crate-record-license record) "MIT OR Apache-2.0"))
+          (should (equal (crate-record-description record) "A demo crate."))
+          (should (equal (crate-record-path record) (directory-file-name dir)))
+          ;; A JSON null adds no value.
+          (should-not (crate-record-homepage record))
+          (should (= (length (crate-record-dependencies record)) 1)))))))
 
 (ert-deftest crate-local-record-memoized ()
   "A second `crate-local--record' call reuses the metadata of the first."

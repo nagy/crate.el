@@ -80,6 +80,14 @@ key.  The evil motions stay untouched.
   and =za= fold the sections, because the detail buffer is a
   =magit-section= tree.
 
+* Data model
+
+The package keeps a crate as a =crate-record= struct and a dependency as
+a =crate-dependency= struct.  =crate-record-from-row= builds one record
+from a database row, =crate-record-from-cargo= builds one from
+=cargo metadata= for a local crate, and =crate-record-field= answers a
+field by its symbol key for =crate-detail-fields=.
+
 * Crate details
 
 =M-x find-crate= opens the detail buffer.  The buffer prints a

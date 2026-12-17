@@ -791,7 +791,7 @@ store, \\[crate-tree-browse-url] opens its docs.rs page, and
   (let ((record (crate--crate name)))
     (unless record
       (user-error "No crate `%s'" name))
-    (crate-tree--open (or (gethash "name" record) name) nil)))
+    (crate-tree--open (or (crate-record-name record) name) nil)))
 
 ;;;###autoload
 (defun crate-tree-directory (directory)
@@ -806,7 +806,7 @@ store, \\[crate-tree-browse-url] opens its docs.rs page, and
     (unless record
       (user-error "Cannot read the crate metadata of `%s'"
                   (directory-file-name directory)))
-    (crate-tree--open (gethash "name" record) directory)))
+    (crate-tree--open (crate-record-name record) directory)))
 
 (defun crate-tree--open (name directory)
   "Show the tree of crate NAME, whose source sits in DIRECTORY.
@@ -841,8 +841,8 @@ so a second call only displays it."
                    (crate-local--record crate-tree--directory)
                  (crate--crate crate-tree--name)))
          (line (crate--dependency-line
-                (or (and data (gethash "name" data)) crate-tree--name)
-                (and data (gethash "latest_version" data)))))
+                (or (and data (crate-record-name data)) crate-tree--name)
+                (and data (crate-record-latest-version data)))))
     (kill-new line)
     (message "Copied: %s" line)))
 

@@ -233,6 +233,52 @@ line."
       (pop-to-buffer buffer crate-display-buffer-action)
     (switch-to-buffer buffer)))
 
+;;; Data model
+
+(defun crate--json-value (value)
+  "Return VALUE unless it is nil or JSON null."
+  (declare (pure t) (side-effect-free t))
+  (and value (not (eq value :null)) value))
+
+(cl-defstruct (crate-record (:constructor crate-record-create))
+  "One Rust crate record.
+NAME is the published crate name and DISPLAY-NAME the display name.
+DESCRIPTION, DOCUMENTATION, HOMEPAGE, REPOSITORY, CREATED-AT,
+UPDATED-AT, LATEST-VERSION, LICENSE and DOWNLOADS hold the metadata
+fields.  PATH is the directory of a local crate, or nil for a
+database crate.  DEPENDENCIES is the list of `crate-dependency'
+objects of a local crate, or nil."
+  name display-name description documentation homepage repository
+  created-at updated-at latest-version license downloads path dependencies)
+
+(cl-defstruct (crate-dependency (:constructor crate-dependency-create))
+  "One dependency of a crate.
+NAME is the dependency crate name and REQ its version requirement.
+KIND is `normal', `dev' or `build', OPTIONAL is non-nil for an
+optional dependency, and SOURCE is a `(KIND . TARGET)' cons for a
+path or git dependency, or nil."
+  name req kind optional source)
+
+(defun crate-record-field (record key)
+  "Return the value that RECORD holds for KEY, or nil."
+  (declare (side-effect-free t))
+  (crate--json-value
+   (pcase key
+     ('name (crate-record-name record))
+     ('display_name (crate-record-display-name record))
+     ('description (crate-record-description record))
+     ('documentation (crate-record-documentation record))
+     ('homepage (crate-record-homepage record))
+     ('repository (crate-record-repository record))
+     ('created_at (crate-record-created-at record))
+     ('updated_at (crate-record-updated-at record))
+     ('latest_version (crate-record-latest-version record))
+     ('license (crate-record-license record))
+     ('downloads (crate-record-downloads record))
+     ('path (crate-record-path record))
+     ('dependencies (crate-record-dependencies record))
+     (_ nil))))
+
 ;;; Cache
 
 (defvar crate--data-cache (make-hash-table :test #'equal)
@@ -259,25 +305,33 @@ of 358 423 names."
   (let ((canonical (crate--canonical-name name)))
     (list canonical (string-replace "_" "-" canonical))))
 
-(defun crate--crate-entry (row)
-  "Return a crate record built from the `crates' table ROW.
-A nil value inserts no key."
+(defun crate-record-from-row (row)
+  "Return a `crate-record' built from the `crates' table ROW.
+A nil value leaves its field nil, and downloads default to 0."
   (declare (side-effect-free t))
-  (let ((entry (make-hash-table :test #'equal)))
-    (cl-loop for column in crate--crates-columns
-             for value in row
-             when value
-             do (puthash (symbol-name column) value entry))
-    (unless (gethash "downloads" entry)
-      (puthash "downloads" 0 entry))
-    entry))
+  (let ((values (cl-loop for column in crate--crates-columns
+                         for value in row
+                         collect (cons column (crate--json-value value)))))
+    (cl-flet ((get (column) (cdr (assq column values))))
+      (crate-record-create
+       :name (get 'name)
+       :display-name (get 'display_name)
+       :description (get 'description)
+       :documentation (get 'documentation)
+       :homepage (get 'homepage)
+       :repository (get 'repository)
+       :created-at (get 'created_at)
+       :updated-at (get 'updated_at)
+       :latest-version (get 'latest_version)
+       :license (get 'license)
+       :downloads (or (get 'downloads) 0)))))
 
 (defun crate--list ()
   "Load every crate from the SQLite database at `crate-data-path'.
 Returns nil if the file is missing or cannot be read.
 
 A full crates.io dump holds 358 423 rows, so this builds 358 423
-hash tables: 1.8 s and 647 MiB.  A single-crate lookup reads
+records: 1.8 s and 647 MiB.  A single-crate lookup reads
 `crate--crate' instead."
   (let ((cached
          (with-memoization (gethash (list 'data crate-data-path) crate--data-cache)
@@ -291,7 +345,7 @@ hash tables: 1.8 s and 647 MiB.  A single-crate lookup reads
                                   (sqlite-close db)))
                           (table (make-hash-table :test #'equal)))
                      (dolist (row rows)
-                       (let ((entry (crate--crate-entry row)))
+                       (let ((entry (crate-record-from-row row)))
                          (puthash (crate--canonical-name (nth 0 row)) entry table)))
                      table)
                  (error :failed))
@@ -319,7 +373,7 @@ full crates.io dump, so this scales where `crate--list' does not."
           (unwind-protect
               (when-let* ((row (car (sqlite-select db crate--crate-sql
                                                    (crate--crate-spellings name)))))
-                (crate--crate-entry row))
+                (crate-record-from-row row))
             (sqlite-close db)))
       (error nil))))
 
@@ -434,49 +488,45 @@ read a manifest that holds a package."
       url)))
 
 (defun crate-local--dependency-row (dep dir)
-  "Return a dependency row for the `cargo metadata' dependency DEP.
-The row has the shape of a `dependencies' database row plus a
-`(KIND . TARGET)' source spec, which says where the code of a path
-or a git dependency lives.  Cargo answers a path as an absolute
-name, so the row makes it relative to DIR."
+  "Return a `crate-dependency' for the `cargo metadata' dependency DEP.
+SOURCE names where the code of a path or a git dependency lives.
+Cargo answers a path as an absolute name, so the row makes it
+relative to DIR."
   (declare (side-effect-free t))
   (let ((kind (gethash "kind" dep))
         (optional (gethash "optional" dep))
         (path (gethash "path" dep))
         (source (gethash "source" dep)))
-    (list (gethash "name" dep)
-          (gethash "req" dep)
-          (if (or (null kind) (eq kind :null)) "normal" kind)
-          (if (eq optional t) 1 0)
-          (cond
-           ((stringp path)
-            (cons "path" (file-relative-name
-                           path (crate-local--truename dir))))
-           ((and (stringp source) (string-prefix-p "git+" source))
-            (cons "git" (crate-local--git-url source)))))))
+    (crate-dependency-create
+     :name (gethash "name" dep)
+     :req (gethash "req" dep)
+     :kind (if (or (null kind) (eq kind :null)) "normal" kind)
+     :optional (if (eq optional t) t 0)
+     :source (cond
+              ((stringp path)
+               (cons "path" (file-relative-name
+                              path (crate-local--truename dir))))
+              ((and (stringp source) (string-prefix-p "git+" source))
+               (cons "git" (crate-local--git-url source)))))))
 
-(defun crate-local--entry (package dir)
-  "Return a crate record for the `cargo metadata' PACKAGE in DIR.
-The record reads like a database record and adds the `path' key,
-which a reader can show by adding `(path . \"Path\")' to
-`crate-detail-fields'."
+(defun crate-record-from-cargo (package dir)
+  "Return a `crate-record' from `cargo metadata' PACKAGE in DIR.
+The record includes the `path' field, which a reader can show by
+adding `(path . \"Path\")' to `crate-detail-fields'."
   (declare (side-effect-free t))
-  (let ((entry (make-hash-table :test #'equal))
-        (path (directory-file-name (file-name-as-directory
-                                    (expand-file-name dir)))))
-    (dolist (key '("name" "description" "homepage" "repository"
-                   "documentation" "license"))
-      (let ((value (gethash key package)))
-        (unless (or (null value) (eq value :null))
-          (puthash key value entry))))
-    (when-let* ((version (gethash "version" package)))
-      (puthash "latest_version" version entry))
-    (puthash "path" path entry)
-    (puthash "dependencies"
-             (mapcar (lambda (dep) (crate-local--dependency-row dep dir))
-                     (gethash "dependencies" package))
-             entry)
-    entry))
+  (crate-record-create
+   :name (crate--json-value (gethash "name" package))
+   :description (crate--json-value (gethash "description" package))
+   :documentation (crate--json-value (gethash "documentation" package))
+   :homepage (crate--json-value (gethash "homepage" package))
+   :repository (crate--json-value (gethash "repository" package))
+   :latest-version (crate--json-value (gethash "version" package))
+   :license (crate--json-value (gethash "license" package))
+   :path (directory-file-name (file-name-as-directory
+                               (expand-file-name dir)))
+   :dependencies
+   (mapcar (lambda (dep) (crate-local--dependency-row dep dir))
+           (gethash "dependencies" package))))
 
 (defun crate-local--record (dir)
   "Return the crate record of the local crate in DIR, or nil."
@@ -486,7 +536,7 @@ which a reader can show by adding `(path . \"Path\")' to
                      (gethash (list 'local manifest) crate--data-cache)
                    (or (when-let* ((json (crate-local--metadata dir))
                                    (package (crate-local--package json manifest)))
-                         (crate-local--entry package dir))
+                         (crate-record-from-cargo package dir))
                        :failed))))
     (unless (eq cached :failed)
       cached)))
@@ -765,21 +815,31 @@ sentence of the item's docstring, or nil."
 
 ;;; Helpers
 
-(defun crate--description (&optional data)
-  "Return the description of the current crate.
-DATA defaults to `crate-data'.  Truncates to `fill-column', and
+(defun crate--description (&optional record)
+  "Return the description of RECORD.
+RECORD defaults to `crate-data'.  Truncates to `fill-column', and
 answers an empty string when the description is missing or :null."
   (declare (side-effect-free t))
-  (or (when-let* ((it (gethash "description" (or data crate-data)))
-                  ((not (eq it :null))))
-        (setq it (string-replace "\n" "" it))
-        (setq it (truncate-string-to-width it fill-column nil nil t))
-        it)
-      ""))
+  (let ((record (or record crate-data)))
+    (or (when-let* ((it (and record (crate-record-description record)))
+                    ((not (eq it :null))))
+          (setq it (string-replace "\n" "" it))
+          (setq it (truncate-string-to-width it fill-column nil nil t))
+          it)
+        "")))
+
+(defun crate--dependency-from-row (row)
+  "Return a `crate-dependency' from a dependency database ROW."
+  (declare (pure t) (side-effect-free t))
+  (crate-dependency-create
+   :name (nth 0 row)
+   :req (nth 1 row)
+   :kind (nth 2 row)
+   :optional (nth 3 row)
+   :source (nth 4 row)))
 
 (defun crate--deps (name)
-  "Return dependency rows for crate NAME from the SQLite database.
-Each row is `(DEP_NAME REQ KIND OPTIONAL)'."
+  "Return `crate-dependency' objects for crate NAME from SQLite."
   (when (and crate-data-path (file-exists-p crate-data-path))
     (let ((cached (with-memoization
                     (gethash (list 'deps crate-data-path name) crate--data-cache)
@@ -790,11 +850,12 @@ Each row is `(DEP_NAME REQ KIND OPTIONAL)'."
                           ;; `unwind-protect', never `prog1': a failed
                           ;; query must not leak the handle.
                           (unwind-protect
-                              (sqlite-select db
-                                             "SELECT dep_name, req, kind, optional
+                              (mapcar #'crate--dependency-from-row
+                                      (sqlite-select db
+                                                     "SELECT dep_name, req, kind, optional
                                   FROM dependencies WHERE crate_name = ?
                                   ORDER BY optional, kind, dep_name"
-                                             (list name))
+                                                     (list name)))
                             (sqlite-close db)))
                       (error :failed)))))
       (unless (eq cached :failed)
@@ -926,29 +987,17 @@ from NAME, for example a duplicate dependency suffix."
 (cl-defstruct (crate-detail-row (:include list-row)
                                 (:constructor crate-detail-row-create))
   "Row that supplies the detail map of one crate detail buffer.
-NAME is the crate name, DATA the crate record, and LOCAL-PATH the
-directory of a local crate, or nil for a database crate."
-  name
-  data
-  local-path)
+RECORD is the `crate-record' that the buffer shows."
+  record)
 
-(cl-defun crate--row-key (name local-path)
-  "Return the detail row key of crate NAME.
-LOCAL-PATH distinguishes a local crate from its published namesake."
-  (list name local-path))
+(defun crate--row-key (record)
+  "Return the detail row key of crate RECORD."
+  (list (crate--canonical-name (or (crate-record-name record) ""))
+        (crate-record-path record)))
 
 (cl-defmethod list-row-details ((row crate-detail-row))
   "Return the detail map of ROW."
-  (crate--detail-map (crate-detail-row-name row)
-                     (crate-detail-row-data row)
-                     (crate-detail-row-local-path row)))
-
-(defun crate--data-value (data key)
-  "Return the value that DATA holds for KEY, or nil when absent or JSON null."
-  (declare (side-effect-free t))
-  (let ((value (gethash key data)))
-    (unless (or (null value) (eq value :null))
-      value)))
+  (crate--detail-map (crate-detail-row-record row)))
 
 (defun crate--url-value (url)
   "Return URL as a typed URL value or as plain text.
@@ -958,54 +1007,59 @@ A string with a URI scheme becomes a `url' record."
       (url-generic-parse-url url)
     url))
 
-(defun crate--field-value (key name data local-path)
-  "Return the detail value of field KEY for NAME and DATA.
-LOCAL-PATH is the directory of a local crate, or nil."
+(defun crate--field-value (key record)
+  "Return the detail value of field KEY for crate RECORD."
   (pcase key
     ('name
-     (when-let* ((display (or (crate--data-value data "name") name)))
+     (when-let* ((display (crate--json-value (crate-record-name record))))
        (list-cell display 'crate-name-face)))
     ('description
-     (let ((desc (crate--description data)))
+     (let ((desc (crate--description record)))
        (if (string-empty-p desc)
            ""
          (list-cell desc 'crate-description))))
     ('homepage
-     (crate--url-value (crate--data-value data "homepage")))
+     (crate--url-value
+      (crate--json-value (crate-record-homepage record))))
     ('repository
-     (crate--url-value (crate--data-value data "repository")))
+     (crate--url-value
+      (crate--json-value (crate-record-repository record))))
     ('documentation
-     (if-let* ((doc (crate--data-value data "documentation")))
+     (if-let* ((doc (crate--json-value (crate-record-documentation record))))
          (crate--url-value doc)
        (crate--url-value
         (format "https://docs.rs/%s"
                 (downcase (string-replace
                            "_" "-"
-                           (or (crate--data-value data "name") name)))))))
+                           (or (crate--json-value
+                                (crate-record-name record))
+                               "")))))))
     ('latest_version
-     (when-let* ((version (crate--data-value data "latest_version")))
+     (when-let* ((version (crate--json-value
+                          (crate-record-latest-version record))))
        (list-cell version 'crate-version)))
     ('license
-     (when-let* ((license (crate--data-value data "license")))
+     (when-let* ((license (crate--json-value
+                           (crate-record-license record))))
        (list-cell license 'crate-license)))
     ('downloads
-     (when-let* ((count (crate--data-value data "downloads")))
+     (when-let* ((count (crate--json-value
+                         (crate-record-downloads record))))
        (list-cell (crate--format-downloads count) 'crate-id)))
     ('updated_at
-     (when-let* ((date (crate--data-value data "updated_at")))
+     (when-let* ((date (crate--json-value
+                        (crate-record-updated-at record))))
        (list-cell date 'crate-date)))
     ('path
-     (when-let* ((path (crate--data-value data "path")))
-       (list-path-create :path path
-                         :kind (and local-path 'directory))))
-    (_ (crate--data-value data (symbol-name key)))))
+     (when-let* ((path (crate--json-value (crate-record-path record))))
+       (list-path-create :path path :kind 'directory)))
+    (_ (crate-record-field record key))))
 
-(defun crate--field-details (name data local-path)
-  "Return the ordered field map of crate NAME with DATA.
-LOCAL-PATH is the directory of a local crate, or nil."
+(defun crate--field-details (record)
+  "Return the ordered field map of crate RECORD."
   (mapcar (lambda (field)
             (cons (cdr field)
-                  (crate--field-value (car field) name data local-path)))
+                  (crate--field-value (car field) record)))
           crate-detail-fields))
 
 (defun crate--repository-directory (repo)
@@ -1019,55 +1073,56 @@ LOCAL-PATH is the directory of a local crate, or nil."
                                       (string-remove-prefix "https://" repo))
                       crate-repository-directory))))
 
-(defun crate--set-default-directory (data local-path)
-  "Select the checkout of the crate described by DATA and LOCAL-PATH.
+(defun crate--set-default-directory (record)
+  "Select the checkout of crate RECORD.
 A local crate sets its own directory; a database crate sets its
 local checkout when one exists."
-  (if local-path
+  (if-let* ((local-path (crate-record-path record)))
       (setq-local default-directory (file-name-as-directory local-path))
-    (when-let* ((repo (crate--data-value data "repository"))
+    (when-let* ((repo (crate-record-repository record))
                 ((stringp repo))
                 (dir (crate--repository-directory repo)))
       (when (file-exists-p dir)
         (setq-local default-directory dir)))))
 
-(defun crate--dependencies-of (name data local-path)
-  "Return the dependency rows of crate NAME with DATA.
-LOCAL-PATH selects the dependency list of a local crate."
-  (if local-path
-      (gethash "dependencies" data)
-    (crate--deps name)))
+(defun crate--dependencies-of (record)
+  "Return the dependency objects of crate RECORD."
+  (if (crate-record-path record)
+      (crate-record-dependencies record)
+    (crate--deps (crate--canonical-name
+                  (or (crate-record-name record) "")))))
 
 (defun crate--dependency-target (dep local)
-  "Return the version or the source column of dependency row DEP.
-A LOCAL row comes from `cargo metadata', so a registry dependency
-reads like a Cargo.toml line and a path or a git dependency shows
-the table that names its origin."
+  "Return the version or source column of `crate-dependency' DEP.
+A LOCAL dependency comes from `cargo metadata', so a registry
+dependency reads like a Cargo.toml line and a path or a git
+dependency shows the table that names its origin."
   (declare (pure t) (side-effect-free t))
-  (if-let* ((source (nth 4 dep)))
+  (if-let* ((source (crate-dependency-source dep)))
       (format "{ %s = \"%s\" }" (car source) (cdr source))
-    (if local
-        (format "= \"%s\"" (string-remove-prefix "^" (or (nth 1 dep) "*")))
-      (or (nth 1 dep) ""))))
+    (let ((req (crate-dependency-req dep)))
+      (if local
+          (format "= \"%s\"" (string-remove-prefix "^" (or req "*")))
+        (or req "")))))
 
 (defun crate--dependency-note (dep)
-  "Return the kind and optional note of dependency row DEP."
+  "Return the kind and optional note of `crate-dependency' DEP."
   (declare (pure t) (side-effect-free t))
-  (concat (when-let* ((kind (nth 2 dep))
+  (concat (when-let* ((kind (crate-dependency-kind dep))
                       ((not (equal kind "normal"))))
             (format "  %s" kind))
-          (when (memq (nth 3 dep) '(1 t))
+          (when (memq (crate-dependency-optional dep) '(1 t))
             "  (optional)")))
 
 (defun crate--dependency-details (deps local-path)
-  "Return the detail map of dependency rows DEPS.
+  "Return the detail map of `crate-dependency' objects DEPS.
 LOCAL-PATH selects the local crate shape of the dependency targets."
   (let ((counts (make-hash-table :test #'equal))
         (used (make-hash-table :test #'equal))
         (entries nil))
     (dolist (dep deps (nreverse entries))
-      (let* ((name (or (nth 0 dep) "???"))
-             (source (nth 4 dep))
+      (let* ((name (or (crate-dependency-name dep) "???"))
+             (source (crate-dependency-source dep))
              (occurrence (1+ (gethash name counts 0)))
              (label (if (= occurrence 1)
                         name
@@ -1124,12 +1179,14 @@ entry."
           (puthash base count counts)
           (push (cons label children) entries))))))
 
-(defun crate--modules-details (name local-path)
-  "Return the Modules section map of crate NAME, or nil.
-LOCAL-PATH selects a local crate, which shows no Modules section.
-The map is nil when no rustdoc build answered or runs for NAME."
-  (unless local-path
-    (let* ((json (crate-doc--json name))
+(defun crate--modules-details (record)
+  "Return the Modules section map of crate RECORD, or nil.
+A local crate shows no Modules section.  The map is nil when no
+rustdoc build answered or runs for RECORD."
+  (unless (crate-record-path record)
+    (let* ((name (crate--canonical-name
+                  (or (crate-record-name record) "")))
+           (json (crate-doc--json name))
            (failed (gethash (list name crate-data-path) crate-doc--cache))
            (building (and crate-doc-enable
                           (gethash name crate-doc--in-flight))))
@@ -1155,20 +1212,22 @@ The map is nil when no rustdoc build answered or runs for NAME."
                 :help "Open the item structure table"))
               nil)))
 
-(defun crate--detail-map (name data local-path)
-  "Return the ordered detail map of crate NAME with DATA.
-LOCAL-PATH is the directory of a local crate, or nil."
-  (append
-   (crate--field-details name data local-path)
-   (when-let* ((deps (crate--dependencies-of name data local-path)))
-     (list (cons "Dependencies" (crate--dependency-details deps local-path))))
-   (when-let* ((dependents (crate--dependents name)))
-     (list (cons "Dependents"
-                 (crate--dependents-details
-                  dependents (crate--dependents-truncated-p name)))))
-   (when-let* ((modules (crate--modules-details name local-path)))
-     (list (cons "Modules" modules)))
-   (list (cons "Structure" (crate--structure-details)))))
+(defun crate--detail-map (record)
+  "Return the ordered detail map of crate RECORD."
+  (let ((name (crate--canonical-name
+               (or (crate-record-name record) ""))))
+    (append
+     (crate--field-details record)
+     (when-let* ((deps (crate--dependencies-of record)))
+       (list (cons "Dependencies"
+                   (crate--dependency-details deps (crate-record-path record)))))
+     (when-let* ((dependents (crate--dependents name)))
+       (list (cons "Dependents"
+                   (crate--dependents-details
+                    dependents (crate--dependents-truncated-p name)))))
+     (when-let* ((modules (crate--modules-details record)))
+       (list (cons "Modules" modules)))
+     (list (cons "Structure" (crate--structure-details))))))
 
 ;;; Major Mode
 
@@ -1214,12 +1273,14 @@ edited description or dependency list."
   "Render the current crate detail buffer.
 Erases existing content first, so re-rendering is idempotent.
 Point and folds survive through `list-detail-render'."
-  (crate--set-default-directory crate-data crate-local-path)
+  (when (and crate-data (not (crate--json-value (crate-record-name crate-data))))
+    (let ((record (copy-crate-record crate-data)))
+      (setf (crate-record-name record) crate-name)
+      (setq-local crate-data record)))
+  (crate--set-default-directory crate-data)
   (let ((row (crate-detail-row-create
-              :key (crate--row-key crate-name crate-local-path)
-              :name crate-name
-              :data crate-data
-              :local-path crate-local-path)))
+              :key (crate--row-key crate-data)
+              :record crate-data)))
     (setq-local list-detail-row row)
     (list-detail-render)
     (set-buffer-modified-p nil)))
@@ -1268,7 +1329,7 @@ instead: 0.03 ms."
 (defun crate--annotate (candidate)
   "Return the completion annotation for crate CANDIDATE."
   (let* ((data (crate--crate candidate))
-         (desc (and data (gethash "description" data))))
+         (desc (and data (crate-record-description data))))
     (when (and desc (not (eq desc :null))
                (not (string-empty-p desc)))
       (concat (propertize " " 'display '(space :align-to center))
@@ -1406,7 +1467,7 @@ that the database does not hold."
         (unless record
           (user-error "Cannot read the crate metadata of `%s'"
                       (directory-file-name crate-dir)))
-        (let* ((name (crate--canonical-name (gethash "name" record)))
+        (let* ((name (crate--canonical-name (crate-record-name record)))
                (bufname (format "Crate: %s (%s)" name
                                 (directory-file-name crate-dir))))
           (crate--display-buffer bufname)
@@ -1415,7 +1476,7 @@ that the database does not hold."
           ;; `kill-all-local-variables' would otherwise wipe them.
           (setq-local crate-name name)
           (setq-local crate-data record)
-          (setq-local crate-local-path (directory-file-name crate-dir))
+          (setq-local crate-local-path (crate-record-path record))
           (crate--render)
           (run-hooks 'crate-visit-hook))))))
 
@@ -1503,10 +1564,10 @@ every other record to `find-crate'."
 (cl-defstruct (crate-browse-row (:include list-row)
                                 (:constructor crate-browse-row--create))
   "Row of one crate in the browse table.
-NAME is the published crate name, DATA the crate record, and CELLS
-the printed cells."
+NAME is the published crate name, RECORD the `crate-record', and
+CELLS the printed cells."
   name
-  data
+  record
   cells)
 
 (cl-defmethod list-row-cells ((row crate-browse-row) _columns)
@@ -1656,7 +1717,8 @@ A cell holds a string or a cons of a label and button properties."
 (defun crate-browse--row-version (row)
   "Return the version of browse ROW, or an empty string."
   (declare (side-effect-free t))
-  (let ((version (gethash "latest_version" (crate-browse-row-data row))))
+  (let ((version (crate-record-latest-version
+                  (crate-browse-row-record row))))
     (if (and (stringp version) (not (string-empty-p version)))
         version
       "")))
@@ -1669,11 +1731,13 @@ prints."
   (crate--version-lessp (crate-browse--row-version a)
                         (crate-browse--row-version b)))
 
-(defun crate-browse--entry (name data)
-  "Return a browse row for crate NAME with DATA."
+(defun crate-browse--entry (record &optional name)
+  "Return a browse row for crate RECORD.
+NAME is the row name when RECORD carries none."
   (declare (side-effect-free t))
-  (let* ((desc (gethash "description" data))
-         (version (gethash "latest_version" data))
+  (let* ((name (or (crate-record-name record) name ""))
+         (desc (crate-record-description record))
+         (version (crate-record-latest-version record))
          (version-text (if (and (stringp version)
                                 (not (string-empty-p version)))
                            (string-limit version
@@ -1686,7 +1750,7 @@ prints."
     (crate-browse-row--create
      :key name
      :name name
-     :data data
+     :record record
      :cells (vector (list-cell name 'crate-name-face)
                     (list-cell version-text 'crate-version)
                     (list-cell desc-text 'crate-description)))))
@@ -1707,14 +1771,12 @@ is not."
     (when items
       (if name-list
           (dolist (name name-list (sort rows #'crate-browse--entry-less))
-            (let ((data (or (gethash name items)
-                            (gethash (crate--canonical-name name) items))))
-              (when data
-                (push (crate-browse--entry (or (gethash "name" data) name) data)
-                      rows))))
-        (maphash (lambda (key data)
-                   (push (crate-browse--entry (or (gethash "name" data) key) data)
-                         rows))
+            (let ((record (or (gethash name items)
+                             (gethash (crate--canonical-name name) items))))
+              (when record
+                (push (crate-browse--entry record name) rows))))
+        (maphash (lambda (key record)
+                   (push (crate-browse--entry record key) rows))
                  items)
         (sort rows #'crate-browse--entry-less)))))
 
@@ -1963,8 +2025,8 @@ NAME-PREFIX matches as a substring (not a prefix)."
   (let ((names nil)
         (items (crate--list)))
     (when items
-      (maphash (lambda (_key data)
-                 (let ((name (gethash "name" data)))
+      (maphash (lambda (_key record)
+                 (let ((name (crate-record-name record)))
                    (when (and name
                               (string-match-p (regexp-quote name-prefix) name))
                      (push name names))))
@@ -2073,9 +2135,9 @@ in `crate-mode' or the entry at point in `crate-browse-mode'."
                     (t (user-error "No crate to copy")))))
          (data (or (and crate-name (string= name crate-name) crate-data)
                    (crate--crate name)))
-         (version (and data (gethash "latest_version" data)))
+         (version (and data (crate-record-latest-version data)))
          (line (crate--dependency-line
-                (or (and data (gethash "name" data)) name)
+                (or (and data (crate-record-name data)) name)
                 version)))
     (kill-new line)
     (message "Copied: %s" line)))

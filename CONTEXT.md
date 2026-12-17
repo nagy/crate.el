@@ -21,14 +21,17 @@ row in the crates.io database. Its metadata comes from
 _Avoid_: Path dependency, workspace crate, unpublished crate
 
 **Crate record**:
-The hash table in `crate-data` that one detail buffer reads. A database
-row builds one, and `cargo metadata` builds one for a local crate, so
-one detail map builder serves both sources.
+The `crate-record` object in `crate-data` that one detail buffer reads.
+`crate-record-from-row` builds one from a database row, and
+`crate-record-from-cargo` builds one from `cargo metadata` for a local
+crate, so one detail map builder serves both sources.
 
 **Dependency row**:
-One line of the Dependencies section. A database row holds
-`(NAME REQ KIND OPTIONAL)`, and a local row adds a `(KIND . TARGET)`
-source spec that names a path or a git dependency.
+One `crate-dependency` object of the Dependencies section.
+`crate-dependency-name`, `crate-dependency-req`, `crate-dependency-kind`
+and `crate-dependency-optional` hold the database columns, and
+`crate-dependency-source` holds a `(KIND . TARGET)` spec for a path or
+a git dependency.
 
 **Module tree**:
 The hierarchy of public items within a crate — modules, structs, traits,

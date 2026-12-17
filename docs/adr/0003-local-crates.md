@@ -39,10 +39,10 @@ crate yet.
 - `crate-visit-directory` needs cargo on `executable-find`.  A missing
   cargo, a missing manifest and a failing call all signal a
   `user-error` that names the directory.
-- A dependency row of a local crate carries a `(KIND . TARGET)` source
-  spec in its fifth slot, so a path or a git dependency shows
-  `{ path = "../foo" }` and stays plain text.  Only a registry row is a
-  `crate-link`, because only it has a crates.io page.
+- A `crate-dependency` of a local crate carries a `(KIND . TARGET)`
+  source in its `source` slot, so a path or a git dependency shows
+  `{ path = "../foo" }` and stays plain text.  Only a registry dependency
+  is a `crate-link`, because only it has a crates.io page.
 - The local record memoizes in `crate--data-cache` under the manifest
   path, and `crate--revert` drops that entry before it renders, so `g`
   shows an edited description or dependency list.

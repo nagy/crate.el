@@ -78,35 +78,62 @@ pairs like :description \"foo\".  Returns the path to the .db file."
     dbpath))
 
 (defun crate-test--data-hash (&rest props)
-  "Build a hash table of mock crate field data.
+  "Build a mock `crate-record' from PROPS.
 PROPS are alternating keyword-value pairs like :description \"foo\".
-Keyword keys are converted to strings by stripping the leading colon.
-Returns a hash table suitable for binding to `crate-data'."
-  (let ((table (make-hash-table :test 'equal)))
-    (cl-loop for (prop val) on props by #'cddr
-             do (puthash (substring (symbol-name prop) 1) val table))
-    table))
+Returns a record suitable for binding to `crate-data'."
+  (cl-flet ((get (key) (crate--json-value (plist-get props key))))
+    (crate-record-create
+     :name (get :name)
+     :display-name (get :display_name)
+     :description (get :description)
+     :documentation (get :documentation)
+     :homepage (get :homepage)
+     :repository (get :repository)
+     :created-at (get :created_at)
+     :updated-at (get :updated_at)
+     :latest-version (get :latest_version)
+     :license (get :license)
+     :downloads (get :downloads)
+     :path (get :path)
+     :dependencies (get :dependencies))))
+
+(defun crate-test--deps (&rest rows)
+  "Return a list of `crate-dependency' from ROWS.
+Each row has the shape `(NAME REQ KIND OPTIONAL SOURCE)'."
+  (mapcar (lambda (row)
+            (crate-dependency-create
+             :name (nth 0 row)
+             :req (nth 1 row)
+             :kind (nth 2 row)
+             :optional (nth 3 row)
+             :source (nth 4 row)))
+          rows))
 
 (cl-defun crate-test--crate-table (&rest entries)
-  "Build a hash table of mock crate data keyed by crate name.
+  "Build a hash table of mock crate records keyed by crate name.
 ENTRIES are (KEY . PLIST) pairs where PLIST contains keyword-value
 pairs like :description \"foo\".  Returns a hash table suitable as
 the return value of `crate--list'."
   (let ((table (make-hash-table :test 'equal)))
     (dolist (e entries table)
-      (let ((inner (make-hash-table :test 'equal)))
-        (cl-loop for (prop val) on (cdr e) by #'cddr
-                 do (puthash (substring (symbol-name prop) 1) val inner))
-        (puthash (car e) inner table)))))
+      (let* ((key (car e))
+             (props (copy-sequence (cdr e)))
+             (props (if (plist-member props :name)
+                        props
+                      (append props (list :name key)))))
+        (puthash key (apply #'crate-test--data-hash props) table)))))
 
 (defun crate-test--cache-crate (name &rest props)
   "Store a mock crate record for NAME in `crate--data-cache'.
 PROPS are keyword-value pairs like `crate-test--data-hash'.  The
 record answers `crate--crate' without a database, keyed the way
 `crate--crate' keys its cache."
-  (puthash (list 'crate crate-data-path (crate--canonical-name name))
-           (apply #'crate-test--data-hash props)
-           crate--data-cache))
+  (let ((props (copy-sequence props)))
+    (unless (plist-member props :name)
+      (setq props (append props (list :name name))))
+    (puthash (list 'crate crate-data-path (crate--canonical-name name))
+             (apply #'crate-test--data-hash props)
+             crate--data-cache)))
 
 (defun crate-test--insert-dependents (dbpath names)
   "Insert a `dependencies' row into DBPATH for each name in NAMES.
@@ -123,12 +150,14 @@ comes from `crate-test--sqlite-db'."
 
 (defmacro crate-test--with-crate (name data &rest body)
   "Bind `crate-name' to NAME and `crate-data' to DATA, then evaluate BODY.
-DATA should be a hash table of field keys to values (the inner
-record, not the top-level crate table)."
+DATA should be a `crate-record' or nil."
   (declare (indent 2))
-  `(let ((crate-name ,name)
-         (crate-data ,data))
-     ,@body))
+  `(let ((record ,data))
+     (when (and (crate-record-p record) (null (crate-record-name record)))
+       (setf (crate-record-name record) ,name))
+     (let ((crate-name ,name)
+           (crate-data record))
+       ,@body)))
 
 (defun crate-test--cargo-dependency (name &rest props)
   "Return one `cargo metadata' dependency for crate NAME.

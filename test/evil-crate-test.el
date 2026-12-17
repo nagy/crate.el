@@ -112,11 +112,10 @@ VISUAL selects a visual line state instead of the normal state."
 
 (defun crate-evil-test--browse-row (name version description)
   "Return a browse row for NAME, VERSION and DESCRIPTION."
-  (let ((data (make-hash-table :test 'equal)))
-    (puthash "name" name data)
-    (puthash "latest_version" version data)
-    (puthash "description" description data)
-    (crate-browse--entry name data)))
+  (crate-browse--entry
+   (crate-record-create :name name
+                        :latest-version version
+                        :description description)))
 
 (ert-deftest crate-evil-browse-copy-dependencies ()
   "A visual range copies one dependency line per row."
@@ -154,7 +153,9 @@ VISUAL selects a visual line state instead of the normal state."
   (let ((crate--data-cache (make-hash-table :test 'equal))
         (crate-doc-enable nil))
     (cl-letf (((symbol-function 'crate--deps)
-               (lambda (_name) '(("serde" "^1" "normal" 0))))
+               (lambda (_name)
+                 (list (crate-dependency-create :name "serde" :req "^1"
+                                                :kind "normal" :optional 0))))
               ((symbol-function 'crate--dependents) #'ignore))
       (with-temp-buffer
         (crate-mode)
@@ -163,10 +164,8 @@ VISUAL selects a visual line state instead of the normal state."
         (evil-normal-state)
         (setq-local crate-name "test-crate")
         (setq-local crate-data
-                    (let ((table (make-hash-table :test 'equal)))
-                      (puthash "name" "test-crate" table)
-                      (puthash "license" "MIT" table)
-                      table))
+                    (crate-record-create :name "test-crate"
+                                         :license "MIT"))
         (crate--render)
         (goto-char (point-min))
         (search-forward "Dependencies")

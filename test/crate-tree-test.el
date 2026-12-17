@@ -1405,7 +1405,6 @@ library."
     (crate-browse-mode)
     (list-mode-set-rows
      (list (crate-browse--entry
-            "serde"
             (crate-test--data-hash :name "serde"
                                    :latest_version "1.0.0"
                                    :description "desc"))))
@@ -1453,10 +1452,9 @@ library."
 (ert-deftest crate-tree-copy-dependency-local ()
   "The copy command reads the version of a local crate record."
   (crate-tree-test--with-buffer
-    (let ((record (make-hash-table :test #'equal))
+    (let ((record (crate-record-create :name "my-crate"
+                                      :latest-version "0.3.0"))
           copied)
-      (puthash "name" "my-crate" record)
-      (puthash "latest_version" "0.3.0" record)
       (setq-local crate-tree--name "my-crate")
       (setq-local crate-tree--directory "/tmp/mycrate")
       (cl-letf (((symbol-function 'crate-local--record)
