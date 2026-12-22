@@ -126,27 +126,6 @@ field are typed values: =RET= on a dependency opens its crate buffer,
 =RET= on a URL opens the browser and =RET= on a Path opens the file.
 =w= copies a =Cargo.toml= dependency line.
 
-* Short links
-
-A long store path and a long URL can print short.  Both shortenings
-come from another package, and both stay optional.
-
-The value layer of =list-mode= prints a path through
-=tired-shorten-path=, so a Path field goes through
-=tired-shorthand-rules= when tired is loaded.  It prints a URL through
-=buffer-url-pretty-print=, so a URL field goes through
-=buffer-url-shorten-alist= when buffer-url is loaded:
-
-#+begin_src elisp
-  (setopt buffer-url-shorten-alist
-          '(("github.com/example/" . "example/")))
-#+end_src
-
-The text keeps the real value in the =list-value= text property, so
-=thing-at-point=, Embark and every command still reach the real path
-and the real URL.  A reader without either package sees the full
-value.
-
 * Local crates
 
 =M-x crate-visit-directory= opens the crate of a local directory.  The
