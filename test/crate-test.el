@@ -85,7 +85,8 @@
 (ert-deftest crate-mode-links-urls-with-goto-address ()
   "A detail buffer links the URLs in its text."
   (let ((crate--data-cache (make-hash-table :test 'equal)))
-    (cl-letf (((symbol-function 'crate--deps) #'ignore))
+    (cl-letf (((symbol-function 'crate--deps) #'ignore)
+              ((symbol-function 'buffer-url-pretty-print) nil))
       (with-temp-buffer
         (crate-mode)
         (setq-local crate-name "test-crate")
@@ -1625,6 +1626,7 @@ that new data pushes down keeps point on that row."
         (opened nil))
     (cl-letf (((symbol-function 'crate--deps) #'ignore)
               ((symbol-function 'crate--dependents) #'ignore)
+              ((symbol-function 'buffer-url-pretty-print) nil)
               ((symbol-function 'browse-url)
                (lambda (url &rest _args) (setq opened url))))
       (crate-test--with-crate "test-crate"
@@ -1845,7 +1847,8 @@ count face, the way a Magit heading splits the two."
   (let ((crate--data-cache (make-hash-table :test 'equal)))
     (cl-letf (((symbol-function 'crate--deps)
                (lambda (_name)
-                 (crate-test--deps '("serde" "^1.0" "normal" 0)))))
+                 (crate-test--deps '("serde" "^1.0" "normal" 0))))
+              ((symbol-function 'buffer-url-pretty-print) nil))
       (crate-test--with-crate "test-crate"
                               (crate-test--data-hash :name "test-crate")
         (with-temp-buffer
