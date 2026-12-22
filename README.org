@@ -34,6 +34,8 @@ Optional on-demand rustdoc builds via Nix for module tree display.
 - Org link type: =crate:=
 - Optional Evil layer: motion, fold, copy and export keys in the table
   and the detail buffer
+- Optional buffer-url layer: a crate detail buffer reports its
+  crates.io page
 - Module tree display from rustdoc JSON (optional, requires Nix)
 - =M-x crate-tree= shows the item structure of a crate as one
   collapsible table, the way =cargo-modules structure= prints it, with
@@ -53,6 +55,21 @@ To enable the browse URL handler:
 #+begin_src elisp
   (crate-install-browse-url-handler)
 #+end_src
+
+* Buffer URL
+
+Require the optional layer:
+
+#+begin_src elisp
+  (require 'crate-buffer-url)
+#+end_src
+
+=buffer-url-get=, =buffer-url-copy= and =buffer-url-browse= then
+answer =https://crates.io/crates/NAME= in a crate detail buffer.  A
+local crate opened by =crate-visit-directory= answers nil, and so do
+the browse and tree buffers.  The provider is installed buffer-locally,
+so a local crate never falls through to the git remote of its
+checkout.
 
 * Evil
 

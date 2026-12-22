@@ -34,6 +34,17 @@
       inputs.flake-parts.follows = "flake-parts";
       inputs.treefmt-nix.follows = "treefmt-nix";
     };
+
+    /**
+      Optional buffer-url integration, built by this house too.
+    */
+    buffer-url = {
+      url = "github:nagy/emacs-buffer-url";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.common.follows = "common";
+      inputs.flake-parts.follows = "flake-parts";
+      inputs.treefmt-nix.follows = "treefmt-nix";
+    };
   };
 
   outputs =
@@ -135,11 +146,14 @@
             ];
 
             /**
-              Evil reaches the build alone: `evil-crate.el` needs it to
-              byte-compile and the suite tests its key bindings, while a user
-              without evil loads nothing extra.
+              Evil and buffer-url reach the build alone: `evil-crate.el` and
+              `crate-buffer-url.el` need them to byte-compile, while a user
+              loads nothing extra.
             */
-            buildRequires = [ pkgs.emacsPackages.evil ];
+            buildRequires = [
+              pkgs.emacsPackages.evil
+              inputs.buffer-url.packages.${system}.default
+            ];
 
             /**
               The two companion Nix files are addressed by the installed

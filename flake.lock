@@ -1,5 +1,34 @@
 {
   "nodes": {
+    "buffer-url": {
+      "inputs": {
+        "common": [
+          "common"
+        ],
+        "flake-parts": [
+          "flake-parts"
+        ],
+        "nixpkgs": [
+          "nixpkgs"
+        ],
+        "treefmt-nix": [
+          "treefmt-nix"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797778486,
+        "narHash": "sha256-OvW/IHkmfdO1P4mp/hCrskLsl8mn9ZsYDIk3Fxr8crM=",
+        "owner": "nagy",
+        "repo": "emacs-buffer-url",
+        "rev": "b475805f993ebfebc87f136e7eabc9b66041ac1c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nagy",
+        "repo": "emacs-buffer-url",
+        "type": "github"
+      }
+    },
     "common": {
       "locked": {
         "lastModified": 1796756066,
@@ -111,6 +140,7 @@
     },
     "root": {
       "inputs": {
+        "buffer-url": "buffer-url",
         "common": "common",
         "emacs-list-mode": "emacs-list-mode",
         "flake-parts": "flake-parts",

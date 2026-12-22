@@ -15,6 +15,7 @@ user-facing behaviour and every key binding.
 - `crate-tree.el`: rustdoc JSON parser, item table on `list-mode`, local and database builds.
 - `ol-crate.el`: the `crate:` Org link type, loaded on demand.
 - `evil-crate.el`: optional Evil key layer.
+- `crate-buffer-url.el`: optional `buffer-url` provider for crate detail buffers.
 - `flake.nix`: the house Emacs flake part (`pkgs.emacsPackages.melpaBuild`) plus this repository's own pieces: the fixture database, the three rustdoc builds, the screenshot, the two rustdoc checks and the `github:nagy/emacs-list-mode` input.
 - `nix/`: fixture database (`test-crates-db.nix`), the three rustdoc builds (`crate-doc.nix`, `harness-doc.nix`, `tree-doc.nix`), screenshot.
 - `test/`: one suite per source unit, plus `crate-test-helper.el` for shared fixtures.
@@ -146,9 +147,12 @@ collection, and `crate-tree` reads its prompt through
 
 ### Optional layers
 
-`crate.el` never requires `ol-crate.el`, `evil-crate.el` or any other
-optional package. Each integration starts from a `with-eval-after-load`
-block, and each such file guards the names that it borrows.
+`crate.el` never requires `ol-crate.el`, `evil-crate.el`,
+`crate-buffer-url.el` or any other optional package. Each integration
+starts from a `with-eval-after-load` block, and each such file guards
+the names that it borrows. `crate-buffer-url.el` installs its provider
+in the buffer-local `buffer-url-provider-functions` of a `crate-mode`
+buffer, alone, so a local crate answers nil instead of the git remote.
 
 ## Rules
 
@@ -213,7 +217,7 @@ block, and each such file guards the names that it borrows.
 | embark | optional | export, candidate actions, file and URL target finders |
 | browse-url | optional | the crates.io URL handler |
 | tired | optional | shortens a `list-path` value in `list-mode-value` |
-| buffer-url | optional | shortens a `url` value in `list-mode-value` |
+| buffer-url | optional | shortens a `url` value in `list-mode-value`, and the crate detail page in `crate-buffer-url.el` |
 
 `packageRequires` names `magit-section` and the `list-mode` flake
 input. An optional package reaches the load path of the dev shell and
