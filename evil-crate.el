@@ -237,19 +237,22 @@ One line per row, in display order."
   "Install the evil bindings of crate detail buffers.
 Enable `crate-evil-mode' instead."
   :group 'crate
-  :lighter nil)
+  :lighter nil
+  :interactive nil)
 
 (define-minor-mode crate-evil-browse-mode
   "Install the evil bindings of crate browse buffers.
 Enable `crate-evil-mode' instead."
   :group 'crate
-  :lighter nil)
+  :lighter nil
+  :interactive nil)
 
 (define-minor-mode crate-evil-tree-mode
   "Install the evil bindings of crate tree buffers.
 Enable `crate-evil-mode' instead."
   :group 'crate
-  :lighter nil)
+  :lighter nil
+  :interactive nil)
 
 (defun crate-evil--key-sequence (key)
   "Return the key sequence of KEY.
@@ -318,6 +321,7 @@ The mode is global: it enables one local minor mode in each crate
 buffer and follows new buffers through the major mode hook."
   :global t
   :group 'crate
+  :interactive (crate-mode crate-browse-mode crate-tree-mode)
   (if crate-evil-mode
       (progn
         (add-hook 'after-change-major-mode-hook

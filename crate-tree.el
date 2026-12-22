@@ -836,6 +836,7 @@ so a second call only displays it."
 
 (defun crate-tree-copy-dependency ()
   "Copy a Cargo.toml line for the crate of this table."
+  (declare (modes crate-tree-mode))
   (interactive)
   (let* ((data (if crate-tree--directory
                    (crate-local--record crate-tree--directory)
@@ -1386,6 +1387,7 @@ rows."
 A local crate runs `cargo doc' again, and a database crate drops its
 cached document first, so `g' retries a Nix build that could not
 start."
+  (declare (modes crate-tree-mode))
   (interactive)
   (if crate-tree--directory
       (progn
@@ -1591,6 +1593,7 @@ without one reopens the database crate."
 
 (defun crate-tree-fold ()
   "Fold the row at point."
+  (declare (modes crate-tree-mode))
   (interactive)
   (puthash (crate-tree-item-path (crate-tree--foldable-item)) t
            crate-tree--folded)
@@ -1601,6 +1604,7 @@ without one reopens the database crate."
 The row could be folded while a filter or the depth limit hid its
 children, so the command sets the row state and rebuilds the table
 instead of asking the base to expand a row that it demoted."
+  (declare (modes crate-tree-mode))
   (interactive)
   (remhash (crate-tree-item-path (crate-tree--foldable-item))
            crate-tree--folded)
@@ -1611,6 +1615,7 @@ instead of asking the base to expand a row that it demoted."
 A row that the base demoted shows no child, so it toggles the fold
 set alone and the fold takes effect when the depth or the filter lets
 its children show again."
+  (declare (modes crate-tree-mode))
   (interactive)
   (let* ((item (crate-tree--foldable-item))
          (row (list-mode-row-at-point))
@@ -1623,6 +1628,7 @@ its children show again."
 
 (defun crate-tree-mouse-toggle (event)
   "Fold or unfold the row that EVENT names."
+  (declare (modes crate-tree-mode))
   (interactive "e")
   (mouse-set-point event)
   (crate-tree-toggle))
@@ -1630,6 +1636,7 @@ its children show again."
 (defun crate-tree-set-depth (depth)
   "Show every row below DEPTH.
 DEPTH 1 shows the crate row alone, and DEPTH 9 shows everything."
+  (declare (modes crate-tree-mode))
   (interactive "nDepth: ")
   (setq-local crate-tree--max-depth
               (if (or (null depth) (>= depth 9)) nil (1- depth)))
@@ -1637,6 +1644,7 @@ DEPTH 1 shows the crate row alone, and DEPTH 9 shows everything."
 
 (defun crate-tree-sort ()
   "Sort the sibling lists by the next key."
+  (declare (modes crate-tree-mode))
   (interactive)
   (let* ((key (list-mode-sort-key))
          (next (cond ((null key) "Name")
@@ -1651,6 +1659,7 @@ DEPTH 1 shows the crate row alone, and DEPTH 9 shows everything."
   "Reverse the sibling order of the table.
 A column sort flips its direction, and the source order reverses
 its sibling lists."
+  (declare (modes crate-tree-mode))
   (interactive)
   (let ((key (list-mode-sort-key)))
     (if key
@@ -1665,6 +1674,7 @@ its sibling lists."
 
 (defun crate-tree-toggle-public ()
   "Show only public items, or every item."
+  (declare (modes crate-tree-mode))
   (interactive)
   (setq-local crate-tree--public-only (not crate-tree--public-only))
   (crate-tree--reprint)
@@ -1675,6 +1685,7 @@ its sibling lists."
   "Show only the item KINDS that the user names.
 KINDS is a list of kind symbols.  An empty list shows the crate row
 alone."
+  (declare (modes crate-tree-mode))
   (interactive
    (list (mapcar #'intern
                  (completing-read-multiple
@@ -1686,6 +1697,7 @@ alone."
 
 (defun crate-tree-focus (regexp)
   "Keep the subtree that REGEXP matches, or every row for an empty REGEXP."
+  (declare (modes crate-tree-mode))
   (interactive (list (read-string "Focus on item path (empty for all): ")))
   (setq-local crate-tree--focus
               (let ((trimmed (string-trim regexp)))
@@ -1694,6 +1706,7 @@ alone."
 
 (defun crate-tree-reset-filters ()
   "Drop every filter and sort of the table."
+  (declare (modes crate-tree-mode))
   (interactive)
   (setq-local crate-tree--kinds crate-tree--default-kinds)
   (setq-local crate-tree--public-only nil)
@@ -1705,6 +1718,7 @@ alone."
 
 (defun crate-tree-copy-path ()
   "Copy the item path of the row at point."
+  (declare (modes crate-tree-mode))
   (interactive)
   (let ((path (list-mode-key-at-point)))
     (unless (stringp path)
@@ -1722,6 +1736,7 @@ alone."
 
 (defun crate-tree-browse-url ()
   "Open the docs.rs page of the row at point."
+  (declare (modes crate-tree-mode))
   (interactive)
   (let ((path (list-mode-key-at-point)))
     (unless (stringp path)
@@ -1849,6 +1864,7 @@ Nix store, opens read-only."
   "Open the source of the row at point.
 A database row names the vendored source in the Nix store, so that
 file opens read-only."
+  (declare (modes crate-tree-mode))
   (interactive)
   (crate-tree--visit-item (crate-tree--row-item)))
 

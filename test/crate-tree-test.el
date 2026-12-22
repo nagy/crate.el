@@ -1596,6 +1596,28 @@ PROPS are (SYMBOL . VALUE) conses, the shape that
                        (insert-file-contents golden)
                        (buffer-string)))))))
 
+(ert-deftest crate-tree-command-modes ()
+  "Tree commands name `crate-tree-mode'; launchers stay global."
+  (dolist (command '(crate-tree-copy-dependency
+                     crate-tree--refresh
+                     crate-tree-fold
+                     crate-tree-unfold
+                     crate-tree-toggle
+                     crate-tree-mouse-toggle
+                     crate-tree-set-depth
+                     crate-tree-sort
+                     crate-tree-reverse-sort
+                     crate-tree-toggle-public
+                     crate-tree-kind-filter
+                     crate-tree-focus
+                     crate-tree-reset-filters
+                     crate-tree-copy-path
+                     crate-tree-browse-url
+                     crate-tree-visit))
+    (should (equal (command-modes command) '(crate-tree-mode))))
+  (dolist (command '(crate-tree crate-tree-directory crate-tree-bookmark-jump))
+    (should-not (command-modes command))))
+
 (provide 'crate-tree-test)
 
 ;;; crate-tree-test.el ends here

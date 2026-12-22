@@ -1852,11 +1852,13 @@ A click below the last row adds nothing."
 
 (defun crate-browse-visit ()
   "Display details for the crate at point."
+  (declare (modes crate-browse-mode))
   (interactive)
   (find-crate (crate-browse--current-name)))
 
 (defun crate-browse-search-url ()
   "Open the current crate on crates.io."
+  (declare (modes crate-browse-mode))
   (interactive)
   (browse-url (concat crate--crates-io-url
                       (crate-browse--current-name))))
@@ -1872,6 +1874,7 @@ A click below the last row adds nothing."
 
 (defun crate-browse-open-other-window ()
   "Open the crate at point in another window."
+  (declare (modes crate-browse-mode))
   (interactive)
   (crate-browse--display (list-mode-key-at-point)
                         crate--other-window-action))
@@ -1889,6 +1892,7 @@ A click below the last row adds nothing."
 
 (defun crate-browse-open-other-window-mouse (event)
   "Open the table row under mouse click EVENT in another window."
+  (declare (modes crate-browse-mode))
   (interactive "e")
   (let* ((start (event-start event))
          (window (posn-window start)))
@@ -1974,6 +1978,7 @@ The header names the columns of `list-mode-columns'."
 (defun crate-browse-export-cargo ()
   "Export the visible table rows as `Cargo.toml' dependency lines.
 The export follows the current sort and the filter."
+  (declare (modes crate-browse-mode))
   (interactive)
   (unless (derived-mode-p 'crate-browse-mode)
     (user-error "Not a crate table buffer"))
@@ -1984,6 +1989,7 @@ The export follows the current sort and the filter."
 (defun crate-browse-export-markdown ()
   "Export the visible table rows to a read-only Markdown buffer.
 The export follows the current sort and the filter."
+  (declare (modes crate-browse-mode))
   (interactive)
   (unless (derived-mode-p 'crate-browse-mode)
     (user-error "Not a crate table buffer"))
@@ -2128,6 +2134,7 @@ A nil, `:null' or empty VERSION becomes \"*\"."
 The line has the form NAME = \"VERSION\" and falls back to \"*\" when
 the version is unknown.  Interactively, NAME is the current crate
 in `crate-mode' or the entry at point in `crate-browse-mode'."
+  (declare (modes crate-mode crate-browse-mode))
   (interactive)
   (let* ((name (or name
                    (cond

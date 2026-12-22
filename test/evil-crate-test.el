@@ -334,6 +334,15 @@ VISUAL selects a visual line state instead of the normal state."
     (should-not crate-evil-tree-mode)))
 
 
+(ert-deftest crate-evil-command-modes ()
+  "The evil layer hides its local modes and tags its global mode."
+  (dolist (mode '(crate-evil-detail-mode
+                  crate-evil-browse-mode
+                  crate-evil-tree-mode))
+    (should-not (commandp mode)))
+  (should (equal (command-modes 'crate-evil-mode)
+                 '(crate-mode crate-browse-mode crate-tree-mode))))
+
 (provide 'evil-crate-test)
 
 ;;; evil-crate-test.el ends here

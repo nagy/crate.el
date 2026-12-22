@@ -2949,5 +2949,20 @@ pick one member in its place."
                   (should (equal seen path))))
             (when (get-buffer buffer-name) (kill-buffer buffer-name))))))))
 
+(ert-deftest crate-command-modes ()
+  "Browse and copy commands name the modes in which they work."
+  (dolist (command '(crate-browse-visit
+                     crate-browse-search-url
+                     crate-browse-open-other-window
+                     crate-browse-open-other-window-mouse
+                     crate-browse-export-cargo
+                     crate-browse-export-markdown))
+    (should (equal (command-modes command) '(crate-browse-mode))))
+  (should (equal (command-modes 'crate-copy-dependency)
+                 '(crate-mode crate-browse-mode)))
+  (dolist (command '(find-crate crate-visit-directory crate-refresh-cache
+                     crate-tree-show crate-browse-crates))
+    (should-not (command-modes command))))
+
 (provide 'crate-test)
 ;;; crate-test.el ends here
