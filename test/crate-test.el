@@ -633,6 +633,72 @@ Covers `crate--list' across nil -> db1 -> db2 switches."
             (should (equal (buffer-string) first))))))))
 ;;; Faces
 
+(ert-deftest crate-parse-time-handles-crates-timestamps ()
+  "`crate--parse-time' reads crates.io timestamps in UTC and offsets."
+  (let ((format "%Y-%m-%d %H:%M:%S"))
+    (should (equal (format-time-string
+                    format (crate--parse-time
+                            "2026-06-27 22:26:12.785151+00") 0)
+                   "2026-06-27 22:26:12"))
+    (should (equal (format-time-string
+                    format (crate--parse-time
+                            "2026-06-27 22:26:12+02:00") 0)
+                   "2026-06-27 20:26:12"))
+    (should (equal (format-time-string
+                    format (crate--parse-time
+                            "2026-06-27 22:26:12+0200") 0)
+                   "2026-06-27 20:26:12"))
+    (should-not (crate--parse-time "not-a-date"))))
+
+(ert-deftest crate-date-value-formats-or-falls-back ()
+  "A crate date formats through `list-time', and junk stays as written."
+  (let* ((data (crate-test--data-hash
+                :updated_at "2026-06-27 22:26:12.785151+00"))
+         (value (crate--field-value 'updated_at data))
+         (cell (list-value-text value)))
+    (should (list-time-p value))
+    (should (equal (substring-no-properties cell) "2026-06-27 22:26"))
+    (should (eq (get-text-property 0 'face cell) 'crate-date)))
+  (let ((data (crate-test--data-hash :updated_at "not-a-date")))
+    (let ((cell (crate--field-value 'updated_at data)))
+      (should (equal (substring-no-properties cell) "not-a-date"))
+      (should (eq (get-text-property 0 'face cell) 'crate-date)))))
+
+(ert-deftest crate-date-value-keeps-a-propertized-stamp ()
+  "A crate date value keeps the properties of the formatted stamp."
+  (let* ((stamp (concat (propertize "260627"
+                                    'face '(:foreground "#00a3a0"))
+                        (propertize "2226"
+                                    'face '(italic org-agenda-date))))
+         (calls nil)
+         (data (crate-test--data-hash
+                :created_at "2026-06-01 10:00:00+00"
+                :updated_at "2026-06-27 22:26:12.785151+00")))
+    (put-text-property 0 (length stamp) 'help-echo
+                       "2026-06-27 22:26" stamp)
+    (cl-letf (((symbol-function 'list-format-time)
+               (lambda (format time &optional zone)
+                 (push (list format time zone) calls)
+                 stamp)))
+      (dolist (key '(created_at updated_at))
+        (let* ((value (crate--field-value key data))
+               (cell (list-value-text value)))
+          (should (list-time-p value))
+          (should (equal (substring-no-properties stamp)
+                         (substring-no-properties cell)))
+          (should (eq (get-text-property 0 'face cell)
+                      (get-text-property 0 'face stamp)))
+          (should (equal "2026-06-27 22:26"
+                         (get-text-property 0 'help-echo cell)))))
+      (should (member (list list-time-default-format
+                            (crate--parse-time "2026-06-27 22:26:12.785151+00")
+                            nil)
+                      calls))
+      (should (member (list list-time-default-format
+                            (crate--parse-time "2026-06-01 10:00:00+00")
+                            nil)
+                      calls)))))
+
 (ert-deftest crate-detail-map-uses-typed-values ()
   "`crate--detail-map' returns ordered fields and typed values."
   (let ((crate--data-cache (make-hash-table :test 'equal)))

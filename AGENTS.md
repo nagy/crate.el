@@ -108,8 +108,8 @@ and Structure are fixed container sections, and every module-tree entry
 is a nested map entry. `crate--render` installs the row and calls
 `list-detail-render`, which owns point keeping and folds. Detail values
 use the typed values: `url` for URL fields, `list-path` for paths,
-`list-link` for the Structure link, `crate-link` for crate names, and
-`list-cell` for face runs. `crate-browse-mode` derives from `list-mode`;
+`list-link` for the Structure link, `crate-link` for crate names,
+`list-time` for timestamps, and `list-cell` for face runs. `crate-browse-mode` derives from `list-mode`;
 a `crate-browse-row` includes `list-row` and answers `list-row-cells`,
 `list-row-visit`, `list-row-help-echo` and `list-row-mouse-face`. The
 base owns the walk, the sort, the column fit, the refresh and the point
@@ -165,7 +165,7 @@ buffer, alone, so a local crate answers nil instead of the git remote.
   `list-mode-collection`; it owns the SQL search rows, labels, annotations,
   raw input resolution, display visit and table opener.  Do not hand-write
   a completion table or table opener beside it.
-- Use the `list-mode` typed values in detail maps and rows: `url`, `list-path`, `list-link`, `crate-link` and `list-cell`. Do not bring back `crate-url`, `crate-path` or custom point records.
+- Use the `list-mode` typed values in detail maps and rows: `url`, `list-path`, `list-link`, `crate-link`, `list-time` and `list-cell`. Do not bring back `crate-url`, `crate-path` or custom point records.
 - A fold writes `crate-tree--folded` and then calls `list-mode-collapse-row` or `list-mode-expand-row`. The base keeps its own expansion memory, so a bare `puthash` leaves it ahead and the next rebuild reopens the row.
 - Keep `magit-section-inhibit-markers` at t. A marker per section end makes a render quadratic in the module tree.
 - Call `crate--crate` unless the view spans every crate. One row costs one `crate-record`, and the full dump holds 358 423 records in a hash table.

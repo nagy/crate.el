@@ -915,6 +915,32 @@ survives the `or' of `with-memoization'."
    ((>= n 1000) (format "%dK" (/ n 1000)))
    (t (number-to-string n))))
 
+(defun crate--parse-time (stamp)
+  "Return crates.io timestamp STAMP as an Emacs time value, or nil.
+STAMP is the SQLite text of a `crates' table date field, for example
+\"2026-06-27 22:26:12.785151+00\"."
+  (when (stringp stamp)
+    (condition-case nil
+        (let* ((iso (replace-regexp-in-string " " "T" stamp t t))
+               (iso (cond
+                     ((string-match "\\([+-][0-9][0-9]\\)\\'" iso)
+                      (concat iso ":00"))
+                     ((string-match "\\([+-][0-9][0-9][0-9][0-9]\\)\\'" iso)
+                      (let ((start (match-beginning 1)))
+                        (concat (substring iso 0 (+ start 3))
+                                ":" (substring iso (+ start 3)))))
+                     (t iso)))
+               (decoded (parse-time-string iso)))
+          (when (cl-every #'identity (seq-take decoded 6))
+            (encode-time decoded)))
+      (error nil))))
+
+(defun crate--date-value (stamp)
+  "Return crates.io timestamp STAMP as a detail value."
+  (if-let* ((time (crate--parse-time stamp)))
+      (list-time-create :time time :face 'crate-date)
+    (list-cell stamp 'crate-date)))
+
 ;;; Faces
 
 (defface crate-name-face
@@ -1046,10 +1072,14 @@ A string with a URI scheme becomes a `url' record."
      (when-let* ((count (crate--json-value
                          (crate-record-downloads record))))
        (list-cell (crate--format-downloads count) 'crate-id)))
+    ('created_at
+     (when-let* ((date (crate--json-value
+                        (crate-record-created-at record))))
+       (crate--date-value date)))
     ('updated_at
      (when-let* ((date (crate--json-value
                         (crate-record-updated-at record))))
-       (list-cell date 'crate-date)))
+       (crate--date-value date)))
     ('path
      (when-let* ((path (crate--json-value (crate-record-path record))))
        (list-path-create :path path :kind 'directory)))
