@@ -25,8 +25,9 @@
 ;; visibility.  Rustdoc JSON adds the span, the doc comment and the
 ;; attributes of every item.
 ;;
-;; Item paths name a row and never change across a render, so a fold
-;; keyed by a path survives a refresh.
+;; Item keys name a row and carry the item kind and trait impl, so
+;; duplicate names stay unique and a fold keyed by a key survives a
+;; refresh.
 ;;
 ;; The table derives from `list-mode': one `crate-tree-row' wraps one
 ;; parsed item and answers the row generics, and the library owns the
@@ -53,8 +54,11 @@
 ;;; Items
 
 (cl-defstruct (crate-tree-item (:constructor crate-tree-item--create))
-  "One item of a crate structure tree."
+  "One item of a crate structure tree.
+PATH is the display path, and KEY is the unique row identity, which
+also carries the item kind and the trait impl of an associated item."
   path
+  key
   name
   kind
   kind-word
@@ -98,6 +102,161 @@ as `:null'."
   "Return the rustdoc item that INDEX holds under ID."
   (when (numberp id)
     (gethash (crate-tree--id-key id) index)))
+
+(defun crate-tree--json-key (value)
+  "Return a canonical string key for JSON VALUE."
+  (declare (pure t) (side-effect-free t))
+  (cond
+   ((hash-table-p value)
+    (let (parts)
+      (maphash (lambda (key item)
+                 (push (concat (format "%S" key) "="
+                               (crate-tree--json-key item))
+                       parts))
+               value)
+      (concat "{" (mapconcat #'identity (sort parts #'string<) ",") "}")))
+   ((vectorp value)
+    (concat "[" (mapconcat #'crate-tree--json-key value ",") "]"))
+   ((consp value)
+    (concat "(" (mapconcat #'crate-tree--json-key value ",") ")"))
+   ((eq value :null) "null")
+   ((eq value t) "true")
+   ((stringp value) (format "%S" value))
+   ((numberp value) (number-to-string value))
+   ((null value) "null")
+   (t (format "%S" value))))
+
+(defun crate-tree--path-entry (paths id)
+  "Return the entry of PATHS for ID."
+  (declare (pure t) (side-effect-free t))
+  (when (and (hash-table-p paths) (numberp id))
+    (gethash (crate-tree--id-key id) paths)))
+
+(defun crate-tree--ref-name (paths ref)
+  "Return the canonical name in PATHS of REF."
+  (declare (pure t) (side-effect-free t))
+  (when (hash-table-p ref)
+    (let* ((id (gethash "id" ref))
+           (entry (crate-tree--path-entry paths id))
+           (segments (and (hash-table-p entry) (gethash "path" entry))))
+      (cond
+       ((and (or (vectorp segments) (consp segments))
+             (> (length segments) 0))
+        (mapconcat #'identity segments "::"))
+       ((stringp (gethash "path" ref))
+        (gethash "path" ref))
+       (t (crate-tree--json-key ref))))))
+
+(defun crate-tree--arg-key (paths arg)
+  "Return a canonical key from PATHS for the generic argument ARG."
+  (declare (pure t) (side-effect-free t))
+  (if (not (hash-table-p arg))
+      (crate-tree--json-key arg)
+    (let ((type (gethash "type" arg))
+          (lifetime (gethash "lifetime" arg))
+          (constant (gethash "const" arg)))
+      (cond
+       ((hash-table-p type) (crate-tree--type-key paths type))
+       ((stringp lifetime) (concat "'" lifetime))
+       ((and constant (not (eq constant :null)))
+        (crate-tree--json-key constant))
+       ((gethash "infer" arg) "_")
+       (t (crate-tree--json-key arg))))))
+
+(defun crate-tree--args-key (paths args)
+  "Return a canonical key from PATHS for the generic arguments ARGS."
+  (declare (pure t) (side-effect-free t))
+  (cond
+   ((or (null args) (eq args :null)) "")
+   ((not (hash-table-p args)) (crate-tree--json-key args))
+   (t
+    (let ((angle (gethash "angle_bracketed" args))
+          (paren (gethash "parenthesized" args)))
+      (cond
+       ((hash-table-p angle)
+        (let* ((items (crate-tree--ids (gethash "args" angle)))
+               (constraints (crate-tree--ids
+                             (gethash "constraints" angle)))
+               (inner (mapconcat (lambda (arg)
+                                   (crate-tree--arg-key paths arg))
+                                 items ","))
+               (where (if constraints
+                          (concat " where "
+                                  (crate-tree--json-key constraints))
+                        "")))
+          (concat "<" inner where ">")))
+       ((hash-table-p paren)
+        (let* ((inputs (crate-tree--ids (gethash "inputs" paren)))
+               (output (gethash "output" paren)))
+          (format "(%s)%s"
+                  (mapconcat (lambda (arg)
+                               (crate-tree--arg-key paths arg))
+                             inputs ",")
+                  (if (hash-table-p output)
+                      (concat " -> " (crate-tree--type-key paths output))
+                    ""))))
+       (t (concat "<" (crate-tree--json-key args) ">")))))))
+
+(defun crate-tree--type-key (paths type)
+  "Return a canonical key from PATHS for the rustdoc type TYPE."
+  (declare (pure t) (side-effect-free t))
+  (cond
+   ((not (hash-table-p type))
+    (if (eq type :null) "" (crate-tree--json-key type)))
+   ((hash-table-p (gethash "resolved_path" type))
+    (let ((path (gethash "resolved_path" type)))
+      (concat (or (crate-tree--ref-name paths path) "?")
+              (crate-tree--args-key paths (gethash "args" path)))))
+   ((stringp (gethash "generic" type)) (gethash "generic" type))
+   ((stringp (gethash "primitive" type)) (gethash "primitive" type))
+   ((hash-table-p (gethash "borrowed_ref" type))
+    (let* ((ref (gethash "borrowed_ref" type))
+           (lifetime (gethash "lifetime" ref))
+           (mutable (eq t (gethash "is_mutable" ref))))
+      (format "&%s%s%s"
+              (if (stringp lifetime) (concat lifetime " ") "")
+              (if mutable "mut " "")
+              (crate-tree--type-key paths (gethash "type" ref)))))
+   ((hash-table-p (gethash "raw_pointer" type))
+    (let ((pointer (gethash "raw_pointer" type)))
+      (format "*%s %s"
+              (if (eq t (gethash "is_mutable" pointer)) "mut" "const")
+              (crate-tree--type-key paths (gethash "type" pointer)))))
+   ((or (vectorp (gethash "tuple" type))
+        (consp (gethash "tuple" type)))
+    (format "(%s)"
+            (mapconcat (lambda (item)
+                         (crate-tree--type-key paths item))
+                       (crate-tree--ids (gethash "tuple" type))
+                       ", ")))
+   ((hash-table-p (gethash "slice" type))
+    (format "[%s]" (crate-tree--type-key paths (gethash "slice" type))))
+   ((hash-table-p (gethash "array" type))
+    (let ((array (gethash "array" type)))
+      (format "[%s; %s]"
+              (crate-tree--type-key
+               paths (or (gethash "type" array)
+                         (gethash "type_" array)))
+              (crate-tree--json-key (gethash "len" array)))))
+   ((hash-table-p (gethash "qualified_path" type))
+    (let ((path (gethash "qualified_path" type)))
+      (format "<%s as %s>::%s%s"
+              (crate-tree--type-key paths (gethash "self_type" path))
+              (or (crate-tree--ref-name paths (gethash "trait" path)) "?")
+              (or (gethash "name" path) "?")
+              (crate-tree--args-key paths (gethash "args" path)))))
+   ((gethash "infer" type) "_")
+   (t (crate-tree--json-key type))))
+
+(defun crate-tree--impl-owner (paths impl)
+  "Return from PATHS the semantic owner segment of trait IMPL, or nil."
+  (declare (pure t) (side-effect-free t))
+  (let ((trait (gethash "trait" impl)))
+    (when (hash-table-p trait)
+      (format "impl %s%s for %s"
+              (or (crate-tree--ref-name paths trait) "?")
+              (crate-tree--args-key paths (gethash "args" trait))
+              (crate-tree--type-key paths (gethash "for" impl))))))
 
 (defun crate-tree--inner-key (item)
   "Return the variant name of the `inner' object of ITEM."
@@ -226,13 +385,15 @@ string."
         (crate-tree--ids (gethash "fields" kind))))
    (t nil)))
 
-(defun crate-tree--impl-entries (index inner)
-  "Return (ID . TRAIT-IMPL-P) entries from INDEX for the impls of INNER.
-A synthetic impl and a blanket impl drop, because rustdoc writes one
-for every type and `cargo-modules' prints none of them.  A derived
-impl drops too: rustdoc tags it with `automatically_derived', and its
-`clone' or `fmt' method says nothing that the type does not.  A trait
-impl that the crate writes itself stays: `cargo-modules' shows its
+(defun crate-tree--impl-entries (index paths inner)
+  "Return child entries from INDEX, using PATHS, for INNER.
+Each entry is (ID TRAIT-IMPL-P OWNER), where OWNER names the trait
+impl that holds the child.  A synthetic impl and a blanket impl
+drop, because rustdoc writes one for every type and
+`cargo-modules' prints none of them.  A derived impl drops too:
+rustdoc tags it with `automatically_derived', and its `clone' or
+`fmt' method says nothing that the type does not.  A trait impl
+that the crate writes itself stays: `cargo-modules' shows its
 methods under the type."
   (let (entries)
     (dolist (impl-id (crate-tree--ids (gethash "impls" inner)))
@@ -244,16 +405,18 @@ methods under the type."
                                 (crate-tree--attrs impl-item))))
                   (blanket (gethash "blanket_impl" impl))
                   ((or (null blanket) (eq blanket :null))))
-        (let ((trait (gethash "trait" impl)))
+        (let* ((trait (gethash "trait" impl))
+               (trait-p (and (hash-table-p trait) t))
+               (owner (and trait-p (crate-tree--impl-owner paths impl))))
           (dolist (child-id (crate-tree--ids (gethash "items" impl)))
-            (push (cons child-id (and trait (not (eq trait :null)) t))
-                  entries)))))
+            (push (list child-id trait-p owner) entries)))))
     (nreverse entries)))
 
-(defun crate-tree--child-entries (index kind inner)
-  "Return (ID . TRAIT-IMPL-P) entries for the children of an item.
-INDEX holds the rustdoc item table.  KIND names the item kind and
-INNER holds its rustdoc object, with the kind key already removed."
+(defun crate-tree--child-entries (index paths kind inner)
+  "Return child entries of an item.
+Each entry is (ID TRAIT-IMPL-P OWNER).  INDEX holds the rustdoc item
+table, PATHS its `paths' table, KIND names the item kind and INNER
+holds its rustdoc object, with the kind key already removed."
   (let ((direct
          (pcase kind
            ('module (crate-tree--ids (gethash "items" inner)))
@@ -261,9 +424,9 @@ INNER holds its rustdoc object, with the kind key already removed."
            ('enum (crate-tree--ids (gethash "variants" inner)))
            ('struct (crate-tree--field-ids (gethash "kind" inner)))
            ('union (crate-tree--field-ids inner)))))
-    (append (mapcar #'list direct)
+    (append (mapcar (lambda (id) (list id nil nil)) direct)
             (when (memq kind '(struct union enum))
-              (crate-tree--impl-entries index inner)))))
+              (crate-tree--impl-entries index paths inner)))))
 
 (defun crate-tree--items (json)
   "Return the root `crate-tree-item' of the rustdoc document JSON.
@@ -271,9 +434,10 @@ Answer nil when JSON is not a rustdoc document.  Signal a
 `user-error' when the document names a format version that this
 parser does not read.
 
-The walk builds every item path from the names of its parents,
-because rustdoc's `paths' table lists no associated item and so
-names no impl method and no trait member."
+The walk builds every item path from the names of its parents and a
+unique item key from the path, kind and trait impl, because
+rustdoc's `paths' table lists no associated item and so names no
+impl method and no trait member."
   (when (hash-table-p json)
     (let ((version (gethash "format_version" json)))
       (when (and version
@@ -281,10 +445,35 @@ names no impl method and no trait member."
                            (<= crate-tree--min-format version)
                            (<= version crate-tree--max-format))))
         (user-error "Rustdoc JSON format %s is not supported" version))
-      (let ((index (gethash "index" json)))
+      (let ((index (gethash "index" json))
+            (paths (gethash "paths" json))
+            (seen (make-hash-table :test #'equal)))
         (when (hash-table-p index)
           (cl-labels
-              ((walk (item path containing parent root-p trait-impl-p)
+              ((claim-key (base item id)
+                 (let ((key base)
+                       (round 0)
+                       (id-part (if (numberp id)
+                                    (crate-tree--id-key id)
+                                  "dup")))
+                   (while (gethash key seen)
+                     (setq round (1+ round))
+                     (let ((span (crate-tree--span item)))
+                       (setq key
+                             (cond
+                              ((= round 1)
+                               (if span
+                                   (format "%s@%s:%s" base
+                                           (car span) (cadr span))
+                                 base))
+                              ((= round 2)
+                               (format "%s#%s" base id-part))
+                              (t
+                               (format "%s#%s-%d" base id-part round))))))
+                   (puthash key t seen)
+                   key))
+               (walk (item path parent-key containing parent root-p
+                           trait-impl-p owner id)
                  (let* ((inner-key (crate-tree--inner-key item))
                         (object (and inner-key
                                      (gethash inner-key (gethash "inner" item))))
@@ -301,9 +490,19 @@ names no impl method and no trait member."
                              (crate-tree--module-scope path)
                            containing))
                         (child-parent
-                         (if (eq kind 'module) containing parent)))
+                         (if (eq kind 'module) containing parent))
+                        (segment (format "%s:%s" kind name))
+                        (base-key (if parent-key
+                                      (concat parent-key
+                                              (if owner
+                                                  (concat "/" owner)
+                                                "")
+                                              "/" segment)
+                                    segment))
+                        (key (claim-key base-key item id)))
                    (crate-tree-item--create
                     :path (mapconcat #'identity path "::")
+                    :key key
                     :name name
                     :kind kind
                     :kind-word (crate-tree--kind-word kind object root-p)
@@ -328,12 +527,15 @@ names no impl method and no trait member."
                                                 (and (hash-table-p inner)
                                                      (gethash "name" inner))))))
                                (walk child (append path (list child-name))
-                                     child-containing child-parent nil
-                                     (cdr entry))))
-                           (crate-tree--child-entries index kind object)))))))
+                                     key child-containing child-parent nil
+                                     (nth 1 entry) (nth 2 entry)
+                                     (car entry))))
+                           (crate-tree--child-entries
+                            index paths kind object)))))))
             (when-let* ((root (crate-tree--json-item index (gethash "root" json)))
                         (root-name (gethash "name" root)))
-              (walk root (list root-name) "" nil t nil))))))))
+              (walk root (list root-name) nil "" nil t nil nil
+                    (gethash "root" json)))))))))
 
 ;;; Buffer state
 
@@ -354,7 +556,7 @@ tree names the vendored crate in the Nix store.  The mode sets
 the Location cell.")
 
 (defvar-local crate-tree--folded nil
-  "Hash set of the item paths that are folded.")
+  "Hash set of the item keys that are folded.")
 
 (defvar-local crate-tree--kinds nil
   "Item kinds that the table shows.")
@@ -377,7 +579,7 @@ flag decides the order only while no column sorts.")
   "Hash table of the filter answers of one print.")
 
 (defvar-local crate-tree--pending-row nil
-  "Path that the next print puts point on, or nil.
+  "Key that the next print puts point on, or nil.
 A bookmark jump sets it, because a build that still runs leaves no
 row to move to at once.")
 
@@ -406,11 +608,16 @@ number of rows above it."
 MESSAGE is the line that `crate-tree--status-message' answers."
   message)
 
+(defun crate-tree--item-key (item)
+  "Return the unique row key of ITEM."
+  (declare (pure t) (side-effect-free t))
+  (or (crate-tree-item-key item) (crate-tree-item-path item)))
+
 (defun crate-tree--folded-p (item)
   "Return non-nil when ITEM is folded."
   (declare (side-effect-free t))
   (and crate-tree--folded
-       (gethash (crate-tree-item-path item) crate-tree--folded)))
+       (gethash (crate-tree--item-key item) crate-tree--folded)))
 
 (defun crate-tree--focus-match-p (item)
   "Return non-nil when the path of ITEM matches `crate-tree--focus'."
@@ -437,7 +644,7 @@ MESSAGE is the line that `crate-tree--status-message' answers."
 (defun crate-tree--subtree-pass-p (item)
   "Return non-nil when ITEM or a descendant passes the item filters."
   (crate-tree--memo
-   (list 'pass (crate-tree-item-path item))
+   (list 'pass (crate-tree--item-key item))
    (lambda ()
      (or (crate-tree--item-pass-p item)
          (seq-some #'crate-tree--subtree-pass-p
@@ -446,7 +653,7 @@ MESSAGE is the line that `crate-tree--status-message' answers."
 (defun crate-tree--focus-keep-p (item)
   "Return non-nil when ITEM or a descendant matches the focus."
   (crate-tree--memo
-   (list 'focus (crate-tree-item-path item))
+   (list 'focus (crate-tree--item-key item))
    (lambda ()
      (or (crate-tree--focus-match-p item)
          (seq-some #'crate-tree--focus-keep-p
@@ -471,7 +678,7 @@ DEPTH is the number of rows above the item.  A row starts expanded
 unless `crate-tree--folded' holds it, and a leaf starts collapsed so
 that the walk never asks a leaf for children."
   (crate-tree-row--create
-   :key (crate-tree-item-path item)
+   :key (crate-tree--item-key item)
    :expandable (and (crate-tree-item-children item) t)
    :expanded (and (crate-tree-item-children item)
                   (not (crate-tree--folded-p item)))
@@ -511,10 +718,10 @@ its children, keeps the fold that the user chose."
              (let ((item (crate-tree-row-item row)))
                (when (and (crate-tree-item-children item)
                           (list-row-expandable row))
-                 (let ((path (crate-tree-item-path item)))
+                 (let ((key (crate-tree--item-key item)))
                    (if (list-row-expanded row)
-                       (remhash path crate-tree--folded)
-                     (puthash path t crate-tree--folded)))))
+                       (remhash key crate-tree--folded)
+                     (puthash key t crate-tree--folded)))))
              (when (consp (list-row-child-rows row))
                (walk (list-row-child-rows row)))))))
     (walk list-mode-rows)))
@@ -551,8 +758,8 @@ its children, keeps the fold that the user chose."
            (crate-tree-item-vis-word (crate-tree-row-item right))))
 
 (cl-defmethod list-row-key ((row crate-tree-row))
-  "Return the item path of ROW."
-  (crate-tree-item-path (crate-tree-row-item row)))
+  "Return the unique item key of ROW."
+  (crate-tree--item-key (crate-tree-row-item row)))
 
 (cl-defmethod list-row-children ((row crate-tree-row))
   "Return the child rows of ROW that the filters show."
@@ -1463,17 +1670,17 @@ rustdoc wrote, and `crate-tree--source-path' resolves it."
 
 ;;; Rendering
 
-(defun crate-tree--goto-path (path)
-  "Move point to the row of PATH, and answer non-nil on success.
-PATH is the key of the row: an item path string, or `:status' for
-the row that names why the table holds no item."
-  (when path
+(defun crate-tree--goto-path (key)
+  "Move point to the row of KEY, and answer non-nil on success.
+KEY is the row key: a unique item key, or `:status' for the row
+that names why the table holds no item."
+  (when key
     (goto-char (point-min))
     (let ((found nil))
       (while (and (not found) (not (eobp)))
         (if (equal (car (last (get-text-property (point)
                                                 'list-mode-key-path)))
-                   path)
+                   key)
             (setq found t)
           (forward-line 1)))
       (when found
@@ -1529,7 +1736,7 @@ A record that an older version saved holds a sort symbol instead."
   "Apply the view of RECORD to the current tree buffer.
 The fold set of the record decides which rows show, and
 `list-mode-init' drops the expansion memory of the table, so a row
-that the record leaves folded stays folded.  A fold path that the
+that the record leaves folded stays folded.  A fold key that the
 rebuilt tree no longer holds hides nothing."
   (when (crate-tree--bookmark-prop-set-p record 'folds)
     (setq-local crate-tree--folded (make-hash-table :test #'equal))
@@ -1595,7 +1802,7 @@ without one reopens the database crate."
   "Fold the row at point."
   (declare (modes crate-tree-mode))
   (interactive)
-  (puthash (crate-tree-item-path (crate-tree--foldable-item)) t
+  (puthash (crate-tree--item-key (crate-tree--foldable-item)) t
            crate-tree--folded)
   (list-mode-collapse-row))
 
@@ -1606,7 +1813,7 @@ children, so the command sets the row state and rebuilds the table
 instead of asking the base to expand a row that it demoted."
   (declare (modes crate-tree-mode))
   (interactive)
-  (remhash (crate-tree-item-path (crate-tree--foldable-item))
+  (remhash (crate-tree--item-key (crate-tree--foldable-item))
            crate-tree--folded)
   (crate-tree--reprint t))
 
@@ -1720,7 +1927,8 @@ alone."
   "Copy the item path of the row at point."
   (declare (modes crate-tree-mode))
   (interactive)
-  (let ((path (list-mode-key-at-point)))
+  (let* ((item (crate-tree--item-at-point))
+         (path (and item (crate-tree-item-path item))))
     (unless (stringp path)
       (user-error "No item at point"))
     (kill-new path)
@@ -1738,7 +1946,8 @@ alone."
   "Open the docs.rs page of the row at point."
   (declare (modes crate-tree-mode))
   (interactive)
-  (let ((path (list-mode-key-at-point)))
+  (let* ((item (crate-tree--item-at-point))
+         (path (and item (crate-tree-item-path item))))
     (unless (stringp path)
       (user-error "No item at point"))
     (browse-url (crate-tree--docs-url path))))

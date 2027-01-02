@@ -117,9 +117,11 @@ keeping. `crate-tree-mode` derives from `list-mode`, one buffer for one
 table. A `crate-tree-row` includes `list-row` and answers
 `list-row-cells`, `list-row-children` and `list-row-cell-faces`; the
 base owns the walk, the sibling sort, the column fit and the expansion
-memory. The row key is the item path, so a fold and point survive a
-reprint. A name cell builds its fold marker and child count with
-`list-cell`, so a run keeps its face while the column or row face paints
+memory. An item keeps a display path and a unique row key built from
+its path, kind and trait impl owner, so duplicate impl member names
+stay unique and a fold and point survive a reprint. A name cell
+builds its fold marker and child count with `list-cell`, so a run
+keeps its face while the column or row face paints
 the name alone. `crate-tree--folded` stays the one view state that the
 mode owns, and every fold command writes it before it calls
 `list-mode-collapse-row` or `list-mode-expand-row`, so a rebuild reopens

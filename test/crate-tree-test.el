@@ -92,6 +92,22 @@ Skip when no rustdoc JSON is present, which a plain shell run hits."
                                  (setq found item)))))
     found))
 
+(defun crate-tree-test--item-at-path (path)
+  "Return the fixture item whose display path is PATH."
+  (let (found)
+    (when-let* ((root (crate-tree-test--root)))
+      (crate-tree-test--walk root
+                             (lambda (item)
+                               (when (and (not found)
+                                          (equal (crate-tree-item-path item)
+                                                 path))
+                                 (setq found item)))))
+    found))
+
+(defun crate-tree-test--key (path)
+  "Return the unique row key of the fixture item at PATH."
+  (crate-tree-item-key (crate-tree-test--item-at-path path)))
+
 (defun crate-tree-test--children-names (item)
   "Return the names of the children of ITEM, in order."
   (mapcar #'crate-tree-item-name (crate-tree-item-children item)))
@@ -116,6 +132,7 @@ Skip when no rustdoc JSON is present, which a plain shell run hits."
     (should (eq (crate-tree-item-kind root) 'module))
     (should (equal (crate-tree-item-kind-word root) "crate"))
     (should (equal (crate-tree-item-path root) "harness"))
+    (should (equal (crate-tree-item-key root) "module:harness"))
     (should (equal (crate-tree-item-vis-word root) "pub"))))
 
 (ert-deftest crate-tree-items-kind-words ()
@@ -267,19 +284,175 @@ fixture crate derives nothing, so this document stands in."
   (should-not (crate-tree--items nil))
   (should-not (crate-tree--items (make-hash-table :test #'equal))))
 
+(ert-deftest crate-tree-items-keys-are-unique ()
+  "The fixture tree gives every item one unique row key."
+  (crate-tree-test--with-root
+    (let ((seen (make-hash-table :test #'equal))
+          duplicates)
+      (crate-tree-test--walk root
+                             (lambda (item)
+                               (let ((key (crate-tree-item-key item)))
+                                 (when (gethash key seen)
+                                   (push key duplicates))
+                                 (puthash key t seen))))
+      (should-not duplicates)
+      (should (equal (crate-tree-item-key (crate-tree-test--item "fetch"))
+                     "module:harness/struct:Half/function:fetch"))
+      (should (equal (crate-tree-item-key (crate-tree-test--item "hello"))
+                     (concat "module:harness/struct:Half/impl "
+                             "harness::Greet for harness::Half/function:hello"))))))
+
+(ert-deftest crate-tree-items-trait-impl-keys-differ ()
+  "Trait impl members with one name get distinct keys."
+  (let* ((json (json-parse-string
+                (concat
+                 "{\"format_version\":57,\"root\":0,"
+                 "\"paths\":{"
+                 "\"1\":{\"path\":[\"dtest\",\"Thing\"],\"kind\":\"struct\"},"
+                 "\"100\":{\"path\":[\"core\",\"cmp\",\"PartialEq\"],"
+                 "\"kind\":\"trait\"},"
+                 "\"101\":{\"path\":[\"std\",\"string\",\"String\"],"
+                 "\"kind\":\"struct\"}},"
+                 "\"index\":{"
+                 "\"0\":{\"id\":0,\"name\":\"dtest\","
+                 "\"visibility\":\"public\",\"inner\":{\"module\":"
+                 "{\"items\":[1]}}},"
+                 "\"1\":{\"id\":1,\"name\":\"Thing\","
+                 "\"visibility\":\"public\",\"inner\":{\"struct\":"
+                 "{\"kind\":{\"plain\":{\"fields\":[]}},"
+                 "\"impls\":[10,20,30,40]}}},"
+                 "\"10\":{\"id\":10,\"visibility\":\"default\","
+                 "\"inner\":{\"impl\":{\"trait\":{\"path\":\"PartialEq\","
+                 "\"id\":100,\"args\":{\"angle_bracketed\":{\"args\":"
+                 "[{\"type\":{\"primitive\":\"str\"}}],\"constraints\":[]}}},"
+                 "\"for\":{\"resolved_path\":{\"path\":\"Thing\","
+                 "\"id\":1,\"args\":null}},\"items\":[11],"
+                 "\"is_synthetic\":false,\"blanket_impl\":null}}},"
+                 "\"11\":{\"id\":11,\"name\":\"eq\","
+                 "\"visibility\":\"default\","
+                 "\"inner\":{\"function\":{\"header\":{}}}},"
+                 "\"20\":{\"id\":20,\"visibility\":\"default\","
+                 "\"inner\":{\"impl\":{\"trait\":{\"path\":\"PartialEq\","
+                 "\"id\":100,\"args\":{\"angle_bracketed\":{\"args\":"
+                 "[{\"type\":{\"resolved_path\":{\"path\":\"String\","
+                 "\"id\":101,\"args\":null}}}],\"constraints\":[]}}},"
+                 "\"for\":{\"resolved_path\":{\"path\":\"Thing\","
+                 "\"id\":1,\"args\":null}},\"items\":[21],"
+                 "\"is_synthetic\":false,\"blanket_impl\":null}}},"
+                 "\"21\":{\"id\":21,\"name\":\"eq\","
+                 "\"visibility\":\"default\","
+                 "\"inner\":{\"function\":{\"header\":{}}}},"
+                 "\"30\":{\"id\":30,\"visibility\":\"default\","
+                 "\"inner\":{\"impl\":{\"trait\":{\"path\":\"PartialEq\","
+                 "\"id\":100,\"args\":{\"angle_bracketed\":{\"args\":"
+                 "[{\"type\":{\"resolved_path\":{\"path\":\"Thing\","
+                 "\"id\":1,\"args\":null}}}],\"constraints\":[]}}},"
+                 "\"for\":{\"borrowed_ref\":{\"lifetime\":null,"
+                 "\"is_mutable\":false,\"type\":{\"primitive\":\"str\"}}},"
+                 "\"items\":[31],\"is_synthetic\":false,"
+                 "\"blanket_impl\":null}}},"
+                 "\"31\":{\"id\":31,\"name\":\"eq\","
+                 "\"visibility\":\"default\","
+                 "\"inner\":{\"function\":{\"header\":{}}}},"
+                 "\"40\":{\"id\":40,\"visibility\":\"default\","
+                 "\"inner\":{\"impl\":{\"trait\":null,"
+                 "\"for\":{\"resolved_path\":{\"path\":\"Thing\","
+                 "\"id\":1,\"args\":null}},\"items\":[41],"
+                 "\"is_synthetic\":false,\"blanket_impl\":null}}},"
+                 "\"41\":{\"id\":41,\"name\":\"eq\","
+                 "\"visibility\":\"default\","
+                 "\"inner\":{\"function\":{\"header\":{}}}}}}")
+                :object-type 'hash-table))
+         (root (crate-tree--items json))
+         (thing (car (crate-tree-item-children root)))
+         (children (crate-tree-item-children thing)))
+    (should (equal (mapcar #'crate-tree-item-path children)
+                   '("dtest::Thing::eq" "dtest::Thing::eq"
+                     "dtest::Thing::eq" "dtest::Thing::eq")))
+    (should (equal (mapcar #'crate-tree-item-key children)
+                   '("module:dtest/struct:Thing/impl core::cmp::PartialEq<str> for dtest::Thing/function:eq"
+                     "module:dtest/struct:Thing/impl core::cmp::PartialEq<std::string::String> for dtest::Thing/function:eq"
+                     "module:dtest/struct:Thing/impl core::cmp::PartialEq<dtest::Thing> for &str/function:eq"
+                     "module:dtest/struct:Thing/function:eq")))))
+
+(ert-deftest crate-tree-items-kind-key-separates-names ()
+  "A module and a function, and a field and a method, keep distinct keys."
+  (let* ((json (json-parse-string
+                (concat
+                 "{\"format_version\":57,\"root\":0,\"index\":{"
+                 "\"0\":{\"id\":0,\"name\":\"dtest\","
+                 "\"visibility\":\"public\",\"inner\":{\"module\":"
+                 "{\"items\":[1,2,3]}}},"
+                 "\"1\":{\"id\":1,\"name\":\"foo\",\"visibility\":\"public\","
+                 "\"inner\":{\"module\":{\"items\":[]}}},"
+                 "\"2\":{\"id\":2,\"name\":\"foo\",\"visibility\":\"public\","
+                 "\"inner\":{\"function\":{\"header\":{}}}},"
+                 "\"3\":{\"id\":3,\"name\":\"Pair\",\"visibility\":\"public\","
+                 "\"inner\":{\"struct\":{\"kind\":{\"plain\":"
+                 "{\"fields\":[4]}},\"impls\":[5]}}},"
+                 "\"4\":{\"id\":4,\"name\":\"x\",\"visibility\":\"public\","
+                 "\"inner\":{\"struct_field\":null}},"
+                 "\"5\":{\"id\":5,\"visibility\":\"default\","
+                 "\"inner\":{\"impl\":{\"trait\":null,\"items\":[6],"
+                 "\"is_synthetic\":false,\"blanket_impl\":null}}},"
+                 "\"6\":{\"id\":6,\"name\":\"x\",\"visibility\":\"public\","
+                 "\"inner\":{\"function\":{\"header\":{}}}}}}")
+                :object-type 'hash-table))
+         (root (crate-tree--items json))
+         (children (crate-tree-item-children root))
+         (pair (seq-find (lambda (item)
+                           (equal (crate-tree-item-name item) "Pair"))
+                         children)))
+    (should (equal (mapcar #'crate-tree-item-key (seq-take children 2))
+                   '("module:dtest/module:foo"
+                     "module:dtest/function:foo")))
+    (should (equal (mapcar #'crate-tree-item-key
+                           (crate-tree-item-children pair))
+                   '("module:dtest/struct:Pair/struct-field:x"
+                     "module:dtest/struct:Pair/function:x")))))
+
+(ert-deftest crate-tree-items-duplicate-key-falls-back-to-span ()
+  "A remaining duplicate key takes the item span, then its rustdoc id."
+  (let* ((json (json-parse-string
+                (concat
+                 "{\"format_version\":57,\"root\":0,\"index\":{"
+                 "\"0\":{\"id\":0,\"name\":\"dtest\","
+                 "\"visibility\":\"public\",\"inner\":{\"module\":"
+                 "{\"items\":[1,2]}}},"
+                 "\"1\":{\"id\":1,\"name\":null,\"visibility\":\"default\","
+                 "\"span\":{\"filename\":\"src/lib.rs\",\"begin\":[1,1],"
+                 "\"end\":[1,10]},\"inner\":{\"use\":{\"source\":\"a::*\","
+                 "\"name\":\"*\",\"id\":10,\"is_glob\":true}}},"
+                 "\"2\":{\"id\":2,\"name\":null,\"visibility\":\"default\","
+                 "\"span\":{\"filename\":\"src/lib.rs\",\"begin\":[2,1],"
+                 "\"end\":[2,10]},\"inner\":{\"use\":{\"source\":\"b::*\","
+                 "\"name\":\"*\",\"id\":11,\"is_glob\":true}}}}}")
+                :object-type 'hash-table))
+         (root (crate-tree--items json)))
+    (should (equal (mapcar #'crate-tree-item-key
+                           (crate-tree-item-children root))
+                   '("module:dtest/use:*"
+                     "module:dtest/use:*@src/lib.rs:2")))))
+
 ;;; Rows
 
 (defun crate-tree-test--folded (&rest paths)
-  "Return a fold set that holds PATHS."
-  (let ((folded (make-hash-table :test #'equal)))
-    (dolist (path paths)
-      (puthash path t folded))
-    folded))
+  "Return a fold state that holds PATHS."
+  (cons 'crate-tree-test-paths paths))
 
 (defun crate-tree-test--apply-state (state)
   "Apply the view STATE, a plist, to the current tree buffer."
-  (setq-local crate-tree--folded
-              (or (plist-get state :folded) (make-hash-table :test #'equal)))
+  (let ((folded (plist-get state :folded)))
+    (setq-local crate-tree--folded
+                (cond
+                 ((null folded) (make-hash-table :test #'equal))
+                 ((and (consp folded)
+                       (eq (car folded) 'crate-tree-test-paths))
+                  (let ((table (make-hash-table :test #'equal)))
+                    (dolist (path (cdr folded))
+                      (puthash (crate-tree-test--key path) t table))
+                    table))
+                 (t folded))))
   (setq-local crate-tree--kinds
               (if (plist-member state :kinds)
                   (plist-get state :kinds)
@@ -334,9 +507,16 @@ STATE is a plist that `crate-tree-test--apply-state' reads."
   "Return the item that ROW prints."
   (crate-tree-row-item row))
 
+(defun crate-tree-test--row-match-p (row path)
+  "Return non-nil when ROW has item path or unique key PATH."
+  (or (equal (list-row-key row) path)
+      (and (crate-tree-row-p row)
+           (equal (crate-tree-item-path (crate-tree-row-item row)) path))))
+
 (defun crate-tree-test--row-of (path)
-  "Return the printed row whose item path is PATH."
-  (car (seq-find (lambda (pair) (equal (list-row-key (car pair)) path))
+  "Return the printed row whose item path or key is PATH."
+  (car (seq-find (lambda (pair)
+                   (crate-tree-test--row-match-p (car pair) path))
                  (crate-tree-test--visible))))
 
 (defun crate-tree-test--row-names (&optional state)
@@ -345,6 +525,12 @@ STATE is a plist that `crate-tree-test--apply-state' reads."
     (mapcar (lambda (pair) (crate-tree-item-name
                             (crate-tree-test--item-of (car pair))))
             (crate-tree-test--visible))))
+
+(ert-deftest crate-tree-rows-keys-are-unique ()
+  "The printed fixture table has no repeated row key."
+  (crate-tree-test--with-table nil
+    (let ((keys (crate-tree-test--row-keys)))
+      (should (equal keys (delete-dups (copy-sequence keys)))))))
 
 (ert-deftest crate-tree-rows-default-order ()
   "The default state shows every kind of the cargo-modules set, in source order."
@@ -481,16 +667,27 @@ The buffer is killed afterwards."
          (kill-buffer displayed)))))
 
 (defun crate-tree-test--row-ids ()
-  "Return the ids of the printed rows, in print order."
+  "Return the item paths of the printed rows, in print order."
+  (mapcar (lambda (pair)
+            (let ((row (car pair)))
+              (if (crate-tree-row-p row)
+                  (crate-tree-item-path (crate-tree-row-item row))
+                (list-row-key row))))
+          (crate-tree-test--visible)))
+
+(defun crate-tree-test--row-keys ()
+  "Return the row keys of the printed rows, in print order."
   (mapcar (lambda (pair) (list-row-key (car pair)))
           (crate-tree-test--visible)))
 
 (defun crate-tree-test--goto (path)
-  "Move point to the row of PATH."
+  "Move point to the row of PATH.
+PATH may be a display path or a unique row key."
   (let ((line 1)
         (found nil))
-    (dolist (entry tabulated-list-entries)
-      (when (and (not found) (equal (car entry) path))
+    (dolist (pair (crate-tree-test--visible))
+      (when (and (not found)
+                 (crate-tree-test--row-match-p (car pair) path))
         (setq found t))
       (unless found
         (setq line (1+ line))))
@@ -612,7 +809,8 @@ without a crate directory, and drops it once the store path goes."
   (crate-tree-test--with-buffer
     (crate-tree-test--goto "harness::api")
     (crate-tree-toggle)
-    (should (gethash "harness::api" crate-tree--folded))
+    (should (gethash (crate-tree-test--key "harness::api")
+                     crate-tree--folded))
     (let ((ids (crate-tree-test--row-ids)))
       (should (member "harness::api" ids))
       (should-not (member "harness::api::net" ids)))
@@ -627,7 +825,8 @@ without a crate directory, and drops it once the store path goes."
     (crate-tree-toggle)
     (crate-tree-focus "api")
     (crate-tree-reset-filters)
-    (should (gethash "harness::api" crate-tree--folded))
+    (should (gethash (crate-tree-test--key "harness::api")
+                     crate-tree--folded))
     (should-not (member "harness::api::net" (crate-tree-test--row-ids)))))
 
 (ert-deftest crate-tree-mode-fold-at-the-depth-limit ()
@@ -636,10 +835,12 @@ without a crate directory, and drops it once the store path goes."
     (crate-tree-set-depth 2)
     (crate-tree-test--goto "harness::api")
     (crate-tree-toggle)
-    (should (gethash "harness::api" crate-tree--folded))
+    (should (gethash (crate-tree-test--key "harness::api")
+                     crate-tree--folded))
     (crate-tree-test--goto "harness::api")
     (crate-tree-toggle)
-    (should-not (gethash "harness::api" crate-tree--folded))
+    (should-not (gethash (crate-tree-test--key "harness::api")
+                         crate-tree--folded))
     (crate-tree-set-depth 9)
     (should (member "harness::api::net" (crate-tree-test--row-ids)))))
 
@@ -648,9 +849,11 @@ without a crate directory, and drops it once the store path goes."
   (crate-tree-test--with-buffer
     (crate-tree-test--goto "harness::api")
     (list-mode-toggle-row)
-    (should-not (gethash "harness::api" crate-tree--folded))
+    (should-not (gethash (crate-tree-test--key "harness::api")
+                         crate-tree--folded))
     (crate-tree-reset-filters)
-    (should (gethash "harness::api" crate-tree--folded))
+    (should (gethash (crate-tree-test--key "harness::api")
+                     crate-tree--folded))
     (should-not (member "harness::api::net" (crate-tree-test--row-ids)))))
 
 (ert-deftest crate-tree-mode-unfold-by-the-base-is-kept ()
@@ -661,7 +864,8 @@ without a crate directory, and drops it once the store path goes."
     (crate-tree-test--goto "harness::api")
     (list-mode-expand-row)
     (crate-tree-reset-filters)
-    (should-not (gethash "harness::api" crate-tree--folded))
+    (should-not (gethash (crate-tree-test--key "harness::api")
+                         crate-tree--folded))
     (should (member "harness::api::net" (crate-tree-test--row-ids)))))
 
 (ert-deftest crate-tree-mode-reprint-keeps-point ()
@@ -1362,7 +1566,8 @@ library."
         (crate-tree-toggle))
       (crate-tree--open "my-crate" "/tmp/mycrate/")
       (with-current-buffer displayed
-        (should (gethash "harness::api" crate-tree--folded))
+        (should (gethash (crate-tree-test--key "harness::api")
+                         crate-tree--folded))
         (should-not (member "harness::api::net"
                             (crate-tree-test--row-ids)))))))
 
@@ -1476,31 +1681,32 @@ PROPS are (SYMBOL . VALUE) conses, the shape that
 (ert-deftest crate-tree-bookmark-record ()
   "The mode installs its record function, and the record holds the view state."
   (crate-tree-test--with-buffer
-    (should (eq bookmark-make-record-function
-                'crate-tree--bookmark-make-record))
-    (puthash "harness::api" t crate-tree--folded)
-    (setq-local crate-tree--kinds '(module))
-    (setq-local crate-tree--public-only t)
-    (setq-local crate-tree--focus "api")
-    (setq-local crate-tree--max-depth 1)
-    (list-mode-set-sort "Name")
-    (setq-local crate-tree--reverse t)
-    (crate-tree--reprint t)
-    (crate-tree-test--goto "harness::api")
-    (let ((record (crate-tree--bookmark-make-record)))
-      (should (equal (car record) "Crate tree: harness"))
-      (should (eq (bookmark-prop-get record 'handler)
-                  'crate-tree-bookmark-jump))
-      (should (equal (bookmark-prop-get record 'crate) "harness"))
-      (should-not (bookmark-prop-get record 'directory))
-      (should (equal (bookmark-prop-get record 'folds) '("harness::api")))
-      (should (equal (bookmark-prop-get record 'kinds) '(module)))
-      (should (bookmark-prop-get record 'public))
-      (should (equal (bookmark-prop-get record 'focus) "api"))
-      (should (equal (bookmark-prop-get record 'depth) 1))
-      (should (equal (bookmark-prop-get record 'sort) '("Name")))
-      (should (bookmark-prop-get record 'reverse))
-      (should (equal (bookmark-prop-get record 'row) "harness::api")))))
+    (let ((key (crate-tree-test--key "harness::api")))
+      (should (eq bookmark-make-record-function
+                  'crate-tree--bookmark-make-record))
+      (puthash key t crate-tree--folded)
+      (setq-local crate-tree--kinds '(module))
+      (setq-local crate-tree--public-only t)
+      (setq-local crate-tree--focus "api")
+      (setq-local crate-tree--max-depth 1)
+      (list-mode-set-sort "Name")
+      (setq-local crate-tree--reverse t)
+      (crate-tree--reprint t)
+      (crate-tree-test--goto "harness::api")
+      (let ((record (crate-tree--bookmark-make-record)))
+        (should (equal (car record) "Crate tree: harness"))
+        (should (eq (bookmark-prop-get record 'handler)
+                    'crate-tree-bookmark-jump))
+        (should (equal (bookmark-prop-get record 'crate) "harness"))
+        (should-not (bookmark-prop-get record 'directory))
+        (should (equal (bookmark-prop-get record 'folds) (list key)))
+        (should (equal (bookmark-prop-get record 'kinds) '(module)))
+        (should (bookmark-prop-get record 'public))
+        (should (equal (bookmark-prop-get record 'focus) "api"))
+        (should (equal (bookmark-prop-get record 'depth) 1))
+        (should (equal (bookmark-prop-get record 'sort) '("Name")))
+        (should (bookmark-prop-get record 'reverse))
+        (should (equal (bookmark-prop-get record 'row) key))))))
 
 (ert-deftest crate-tree-bookmark-handler-type ()
   "The handler names its own type in the bookmark menu."
@@ -1510,17 +1716,18 @@ PROPS are (SYMBOL . VALUE) conses, the shape that
 (ert-deftest crate-tree-bookmark-jump-database ()
   "A jump restores the folds, the filters and the row at point."
   (skip-unless (crate-tree-test--root))
-  (let ((record (crate-tree-test--bookmark-record
-                 '((handler . crate-tree-bookmark-jump)
-                   (crate . "harness")
-                   (directory)
-                   (folds . ("harness::api"))
-                   (kinds . (module))
-                   (public . t)
-                   (focus . "api")
-                   (depth . 1)
-                   (sort . ("Name" . nil))
-                   (row . "harness::api")))))
+  (let* ((key (crate-tree-test--key "harness::api"))
+         (record (crate-tree-test--bookmark-record
+                  `((handler . crate-tree-bookmark-jump)
+                    (crate . "harness")
+                    (directory)
+                    (folds . (,key))
+                    (kinds . (module))
+                    (public . t)
+                    (focus . "api")
+                    (depth . 1)
+                    (sort . ("Name" . nil))
+                    (row . ,key)))))
     (crate-tree-test--with-displayed
       (cl-letf (((symbol-function 'crate-doc--json)
                  (lambda (_name) (crate-tree-test--json))))
@@ -1532,20 +1739,21 @@ PROPS are (SYMBOL . VALUE) conses, the shape that
           (should (equal crate-tree--max-depth 1))
           (should (equal (list-mode-sort-key) '("Name")))
           (should-not crate-tree--reverse)
-          (should (gethash "harness::api" crate-tree--folded))
-          (should (equal (tabulated-list-get-id) "harness::api")))))))
+          (should (gethash key crate-tree--folded))
+          (should (equal (tabulated-list-get-id) key)))))))
 
 (ert-deftest crate-tree-bookmark-jump-local ()
   "A jump with a directory reopens that checkout."
   (skip-unless (crate-tree-test--root))
   (crate-test--with-local-crate dir
-    (let ((record (crate-tree-test--bookmark-record
-                   `((handler . crate-tree-bookmark-jump)
-                     (crate . "my-crate")
-                     (directory . ,dir)
-                     (folds)
-                     (kinds . (module))
-                     (row . "harness")))))
+    (let* ((key (crate-tree-test--key "harness"))
+           (record (crate-tree-test--bookmark-record
+                    `((handler . crate-tree-bookmark-jump)
+                      (crate . "my-crate")
+                      (directory . ,dir)
+                      (folds)
+                      (kinds . (module))
+                      (row . ,key)))))
       (crate-tree-test--with-displayed
         (cl-letf (((symbol-function 'crate-tree--json)
                    (lambda (_directory) (crate-tree-test--json))))
@@ -1554,7 +1762,7 @@ PROPS are (SYMBOL . VALUE) conses, the shape that
             (should (equal (buffer-name)
                            (format "Crate Tree: my-crate (%s)"
                                    (directory-file-name dir))))
-            (should (equal (tabulated-list-get-id) "harness"))))))))
+            (should (equal (tabulated-list-get-id) key))))))))
 
 (ert-deftest crate-tree-bookmark-jump-missing-directory ()
   "A jump to a crate directory that left the disk refuses to open."
@@ -1566,21 +1774,22 @@ PROPS are (SYMBOL . VALUE) conses, the shape that
     (should-error (crate-tree-bookmark-jump record) :type 'user-error)))
 
 (ert-deftest crate-tree-bookmark-stale-fold ()
-  "A fold path that the rebuilt tree lacks hides nothing."
+  "A fold key that the rebuilt tree lacks hides nothing."
   (skip-unless (crate-tree-test--root))
-  (let ((record (crate-tree-test--bookmark-record
-                 '((handler . crate-tree-bookmark-jump)
-                   (crate . "harness")
-                   (directory)
-                   (folds . ("harness::gone"))
-                   (row . "harness::api")))))
+  (let* ((key (crate-tree-test--key "harness::api"))
+         (record (crate-tree-test--bookmark-record
+                  `((handler . crate-tree-bookmark-jump)
+                    (crate . "harness")
+                    (directory)
+                    (folds . ("harness::gone"))
+                    (row . ,key)))))
     (crate-tree-test--with-displayed
       (cl-letf (((symbol-function 'crate-doc--json)
                  (lambda (_name) (crate-tree-test--json))))
         (crate-tree-bookmark-jump record)
         (with-current-buffer displayed
           (should (gethash "harness::gone" crate-tree--folded))
-          (should (member "harness::api::net"
+          (should (member (crate-tree-test--key "harness::api::net")
                           (mapcar #'car tabulated-list-entries))))))))
 
 ;;; The `cargo-modules structure' format
